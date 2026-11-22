@@ -1,0 +1,254 @@
+"""crab: command line for crab-switcher.
+
+    crab install          add the Claude Code hooks to ~/.claude/settings.json
+    crab uninstall        remove them again
+    crab daemon           run the bus (the hooks start it on demand)
+    crab status           list sessions and their tiles
+    crab need [MESSAGE]   from inside a Claude session: flag it as needing you
+    crab focus SLOT       bring a tile's terminal forward, as if tapped
+    crab demo             show made-up sessions, to try the display
+    crab hook             what the hooks run; reads the hook payload on stdin
+"""
+from __future__ import annotations
+
+# Imports are kept light: `crab hook` runs after every tool call.
+import json
+import os
+import socket
+import sys
+import time
+from pathlib import Path
+
+LOG_FILE = Path.home() / "Library/Logs/crab-switcher.log"
+SETTINGS = Path.home() / ".claude/settings.json"
+HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "PreCompact", "SessionEnd"]
+HOOK_MARK = "crab hook"
+
+
+DEFAULT_PORT = 7461
+
+
+class DaemonDown(Exception):
+    pass
+
+
+# -- talking to the daemon (plain HTTP/1.0 over a socket: http.client costs 20 ms to import) --
+
+def _port() -> int:
+    return int(os.environ.get("CRAB_PORT", DEFAULT_PORT))
+
+
+def _request(path: str, body: dict | None = None, timeout: float = 1.0):
+    data = json.dumps(body).encode() if body is not None else b""
+    method = "POST" if body is not None else "GET"
+    head = (f"{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(data)}\r\n\r\n").encode()
+    try:
+        with socket.create_connection(("127.0.0.1", _port()), timeout=timeout) as sock:
+            sock.sendall(head + data)
+            chunks = []
+            while chunk := sock.recv(65536):
+                chunks.append(chunk)
+    except OSError as e:
+        raise DaemonDown(str(e)) from e
+    raw = b"".join(chunks)
+    status_line, _, rest = raw.partition(b"\r\n")
+    _, _, payload = rest.partition(b"\r\n\r\n")
+    if b" 2" not in status_line[:13]:
+        raise DaemonDown(status_line.decode(errors="replace"))
+    return json.loads(payload) if payload.strip() else None
+
+
+def _start_daemon() -> None:
+    import subprocess
+
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOG_FILE, "ab") as log:
+        subprocess.Popen([sys.executable, "-m", "crab_switcher", "daemon"], stdin=subprocess.DEVNULL,
+                         stdout=log, stderr=log, start_new_session=True)
+
+
+def _post_event(event: dict, autostart: bool = True) -> bool:
+    for attempt in range(8):
+        try:
+            _request("/event", event)
+            return True
+        except DaemonDown:
+            if not autostart:
+                return False
+            if attempt == 0:
+                _start_daemon()
+            time.sleep(0.25)
+    return False
+
+
+# -- what we know about our terminal --
+
+def _terminal_info() -> dict:
+    """Cheap facts from the environment; the daemon looks up the claude process from ppid."""
+    return {
+        "ppid": os.getppid(),
+        "term_program": os.environ.get("TERM_PROGRAM", ""),
+        "term_session": os.environ.get("ITERM_SESSION_ID") or os.environ.get("TERM_SESSION_ID", ""),
+        "name": os.environ.get("CRAB_NAME", ""),
+    }
+
+
+# -- commands --
+
+def cmd_hook(args) -> int:
+    # Hooks must stay quiet (stdout can end up in Claude's context) and never fail the session.
+    try:
+        event = json.load(sys.stdin)
+        event = {k: event[k] for k in ("session_id", "hook_event_name", "cwd", "message",
+                                       "notification_type", "source", "reason") if k in event}
+        event.update({k: v for k, v in _terminal_info().items() if v})
+        _post_event(event)
+    except Exception as e:  # noqa: BLE001
+        try:
+            with open(LOG_FILE, "a") as log:
+                log.write(f"hook error: {e!r}\n")
+        except OSError:
+            pass
+    return 0
+
+
+def cmd_need(args) -> int:
+    from .procs import find_claude
+
+    pid, _ = find_claude(os.getppid())
+    if not pid:
+        print("crab: not inside a Claude session", file=sys.stderr)
+        return 1
+    ok = _post_event({"event": "need", "pid": pid, "message": " ".join(args.message).upper()})
+    if not ok:
+        print("crab: daemon not reachable", file=sys.stderr)
+    return 0 if ok else 1
+
+
+def cmd_daemon(args) -> int:
+    import logging
+
+    from . import bus
+
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    try:
+        bus.Daemon(args.port).run()
+    except OSError as e:
+        logging.error("cannot start: %s (already running?)", e)
+        return 1
+    return 0
+
+
+def cmd_status(args) -> int:
+    try:
+        data = _request("/sessions")
+    except DaemonDown:
+        print("daemon not running (it starts with the first Claude session)")
+        return 1
+    print(f"display: {data['display'] or 'not connected'}")
+    for s in data["sessions"]:
+        note = f" ({s['note']})" if s["note"] else ""
+        print(f"  [{s['slot']}] {s['name']:<24} {s['state']}{note}  {s['term_program']} {s['tty']}")
+    if not data["sessions"]:
+        print("  no sessions")
+    return 0
+
+
+def cmd_focus(args) -> int:
+    try:
+        _request("/focus", {"slot": args.slot}, timeout=6)
+    except DaemonDown:
+        print("daemon not running", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_demo(args) -> int:
+    demo = [("crab-switcher", "UserPromptSubmit", {}), ("matter-debugger", "Notification",
+            {"notification_type": "permission_prompt"}), ("ipinch-brain", "Stop", {}),
+            ("echoshow", "UserPromptSubmit", {})]
+    if args.clear:
+        for i in range(len(demo)):
+            _post_event({"session_id": f"demo-{i}", "hook_event_name": "SessionEnd"}, autostart=False)
+        return 0
+    for i, (name, ev, extra) in enumerate(demo):
+        _post_event({"session_id": f"demo-{i}", "hook_event_name": ev, "name": name, **extra})
+    print("Showing 4 demo crabs. Clear them with: crab demo --clear")
+    return 0
+
+
+def _hook_command() -> str:
+    import shutil
+
+    exe = shutil.which("crab") or str(Path(sys.executable).parent / "crab")
+    return f"{exe} hook"
+
+
+def cmd_install(args) -> int:
+    settings = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
+    if SETTINGS.exists():
+        import shutil
+
+        shutil.copy(SETTINGS, SETTINGS.with_suffix(".json.crab-backup"))
+    hooks = settings.setdefault("hooks", {})
+    command = _hook_command()
+    for event in HOOK_EVENTS:
+        groups = [g for g in hooks.get(event, [])
+                  if not any(HOOK_MARK in h.get("command", "") for h in g.get("hooks", []))]
+        entry = {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
+        if event == "PostToolUse":
+            entry["matcher"] = "*"
+        groups.append(entry)
+        hooks[event] = groups
+    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS.write_text(json.dumps(settings, indent=2) + "\n")
+    print(f"Added crab-switcher hooks for {', '.join(HOOK_EVENTS)} to {SETTINGS}")
+    print("New Claude sessions get a tile; running ones pick one up at their next prompt.")
+    return 0
+
+
+def cmd_uninstall(args) -> int:
+    if not SETTINGS.exists():
+        return 0
+    settings = json.loads(SETTINGS.read_text())
+    hooks = settings.get("hooks", {})
+    for event in list(hooks):
+        hooks[event] = [g for g in hooks[event]
+                        if not any(HOOK_MARK in h.get("command", "") for h in g.get("hooks", []))]
+        if not hooks[event]:
+            del hooks[event]
+    if not hooks:
+        settings.pop("hooks", None)
+    SETTINGS.write_text(json.dumps(settings, indent=2) + "\n")
+    print(f"Removed crab-switcher hooks from {SETTINGS}")
+    return 0
+
+
+def main(argv=None) -> int:
+    if (argv or sys.argv[1:]) == ["hook"]:
+        return cmd_hook(None)  # fast path: skip argparse
+    import argparse
+
+    p = argparse.ArgumentParser(prog="crab", description="A crab per Claude session on your desk.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("hook", help="run by Claude Code hooks").set_defaults(fn=cmd_hook)
+    need = sub.add_parser("need", help="flag the current Claude session as needing you")
+    need.add_argument("message", nargs="*")
+    need.set_defaults(fn=cmd_need)
+    d = sub.add_parser("daemon", help="run the bus in the foreground")
+    d.add_argument("--port", help="serial port of the display (default: find it)")
+    d.add_argument("-v", "--verbose", action="store_true")
+    d.set_defaults(fn=cmd_daemon)
+    sub.add_parser("status", help="list sessions").set_defaults(fn=cmd_status)
+    f = sub.add_parser("focus", help="bring a tile's terminal forward")
+    f.add_argument("slot", type=int)
+    f.set_defaults(fn=cmd_focus)
+    demo = sub.add_parser("demo", help="show made-up sessions")
+    demo.add_argument("--clear", action="store_true")
+    demo.set_defaults(fn=cmd_demo)
+    sub.add_parser("install", help="add hooks to ~/.claude/settings.json").set_defaults(fn=cmd_install)
+    sub.add_parser("uninstall", help="remove the hooks").set_defaults(fn=cmd_uninstall)
+    args = p.parse_args(argv)
+    return args.fn(args)

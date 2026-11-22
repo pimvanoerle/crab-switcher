@@ -1,0 +1,6 @@
+# Console on the native USB port, so the board needs no UART bridge.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# Keep the serial line clean for JSON; logs are warnings and up only.
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
