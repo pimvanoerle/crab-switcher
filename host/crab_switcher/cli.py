@@ -182,7 +182,9 @@ def cmd_demo(args) -> int:
 def _hook_command() -> str:
     import shutil
 
-    exe = shutil.which("crab") or str(Path(sys.executable).parent / "crab")
+    # The crab next to this Python first: another `crab` on PATH could be a different tool.
+    own = Path(sys.executable).parent / "crab"
+    exe = str(own) if own.exists() else (shutil.which("crab") or "crab")
     return f"{exe} hook"
 
 

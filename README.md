@@ -73,13 +73,17 @@ idf.py set-target esp32c6
 idf.py flash
 ```
 
-Install the host tool and the hooks:
+Install the host tool and the hooks (no clone needed):
 
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install -e host
-.venv/bin/crab install       # adds hooks to ~/.claude/settings.json (backup kept next to it)
+python3 -m venv ~/.crab-switcher
+~/.crab-switcher/bin/pip install "git+https://github.com/pimvanoerle/crab-switcher#subdirectory=host"
+~/.crab-switcher/bin/crab install   # adds hooks to ~/.claude/settings.json (backup kept next to it)
 ```
+
+From a clone, `pip install -e host` works too. The display remembers nothing
+about the computer, so you can move it between machines that both have the
+host tool: plug it in and the next hook picks it up.
 
 That is all: the first hook starts the daemon. Check on it with:
 
