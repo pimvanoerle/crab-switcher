@@ -10,6 +10,7 @@ import time
 from dataclasses import asdict, dataclass, field
 
 MAX_TILES = 9
+SMALL_GRID = 4  # the display uses 2x2 while slots 0-3 suffice, else 3x3
 
 WORKING = "working"
 IDLE = "idle"
@@ -118,7 +119,10 @@ class Registry:
             sid = event["session_id"] = match.session_id
 
         if name == "SessionEnd":
-            return self.sessions.pop(sid, None) is not None
+            if self.sessions.pop(sid, None) is None:
+                return False
+            self.compact()
+            return True
 
         before = self.sessions.get(sid)
         before = (before.slot, before.state, before.note, before.name) if before else None
@@ -152,7 +156,25 @@ class Registry:
         dead = [sid for sid, s in self.sessions.items() if s.pid and not alive(s.pid)]
         for sid in dead:
             del self.sessions[sid]
+        if dead:
+            self.compact()
         return bool(dead)
+
+    def compact(self) -> bool:
+        """Move tiles off slots 4+ once everything fits the 2x2 grid again.
+
+        Tiles otherwise keep their slot, so they don't move under your finger.
+        """
+        if len(self.sessions) > SMALL_GRID:
+            return False
+        high = sorted((s for s in self.sessions.values() if s.slot >= SMALL_GRID), key=lambda s: s.slot)
+        if not high:
+            return False
+        used = {s.slot for s in self.sessions.values()}
+        free = [slot for slot in range(SMALL_GRID) if slot not in used]
+        for session, slot in zip(high, free):
+            session.slot = slot
+        return True
 
     def tiles(self) -> list[dict]:
         return [

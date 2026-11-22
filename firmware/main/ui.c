@@ -146,6 +146,15 @@ static void sprite(const char *const *rows, int x, int y, int s)
 
 /* ---- one tile ---- */
 
+/* A working crab snips once per WORK_PERIOD ticks: enough to show life, too
+ * little to compete with an alert. */
+#define WORK_PERIOD 4
+
+static bool working_snip(unsigned frame)
+{
+    return frame % WORK_PERIOD == 0;
+}
+
 static void render_tile(const tile_t *t, int px, unsigned frame, bool flash, int shift)
 {
     s_tile_px = px;
@@ -174,7 +183,7 @@ static void render_tile(const tile_t *t, int px, unsigned frame, bool flash, int
     const char *const *rows = CRAB_REST;
     int bounce = 0;
     if (t->state == TILE_WORKING) {
-        rows = (frame & 1) ? CRAB_WORK_A : CRAB_WORK_B;
+        rows = working_snip(frame) ? CRAB_SNIP : CRAB_REST;
     } else if (alert) {
         rows = CRAB_UP;
         bounce = (frame & 1) ? -s : 0;
@@ -362,7 +371,9 @@ static void ui_task(void *arg)
         for (int i = 0; i < grid * grid; i++) {
             bool flash = flash_until[i] > now;
             bool flash_ended = flash_until[i] != 0 && !flash;
-            bool animated = snap[i].state == TILE_WORKING || snap[i].state == TILE_ATTENTION;
+            /* Redraw only on ticks where the picture changes. */
+            bool animated = snap[i].state == TILE_ATTENTION ||
+                            (snap[i].state == TILE_WORKING && working_snip(frame) != working_snip(frame - 1));
             if (!(full || dirty[i] || flash || flash_ended || (tick && animated))) {
                 continue;
             }

@@ -39,7 +39,7 @@ tty and `$TERM_PROGRAM`), so a tap on the tile can find that tab again.
 
 | Hook | Tile shows |
 | --- | --- |
-| `SessionStart` | READY, takes the lowest free tile |
+| `SessionStart` | READY, takes the lowest free tile (crabs move back into 2x2 when sessions end) |
 | `UserPromptSubmit`, `PostToolUse`, `PreCompact` | WORKING |
 | `Notification` (permission, question) | **NEEDS YOU**: flashing, full brightness |
 | `Notification` (idle for a while) | WAITING |

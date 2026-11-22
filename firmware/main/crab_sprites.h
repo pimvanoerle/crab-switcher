@@ -45,38 +45,21 @@ static const char *const CRAB_UP[CRAB_H] = {
     ".o.o.o......o.o.o.",
 };
 
-/* Working: left claw up, right claw down ... */
-static const char *const CRAB_WORK_A[CRAB_H] = {
-    "o..o..............",
-    "o..o..............",
-    "oooo..............",
-    ".oo...............",
-    "..o...w....w......",
-    "..o...k....k......",
-    "...o..o....o......",
-    "....oooooooooooo..",
-    "...ooooooooooooo.o",
-    "..oooooooooooooo.o",
-    "..oodoooooooooddoo",
-    "...ddddddddddddd.o",
-    "..o.o.o....o.o.o..",
-    ".o.o.o......o.o.o.",
-};
-
-/* ... and the other way round, legs shuffled. */
-static const char *const CRAB_WORK_B[CRAB_H] = {
-    "..............o..o",
-    "..............o..o",
-    "..............oooo",
-    "...............oo.",
-    "......w....w...o..",
-    "......k....k...o..",
-    "......o....o..o...",
-    "..oooooooooooo....",
-    "o.ooooooooooooo...",
-    "o.oooooooooooooo..",
-    "oooodoooooooooddoo",
-    "o..dddddddddddddd.",
+/* Working: the resting crab with its right claw snipped open for a moment.
+ * Deliberately small: a busy crab should not pull the eye like an alert. */
+static const char *const CRAB_SNIP[CRAB_H] = {
+    "..................",
+    "..................",
+    "..................",
+    "..................",
+    "......w....w......",
+    "......k....k......",
+    "......o....o......",
+    "....oooooooooo...o",
+    ".o.oooooooooooo.o.",
+    "o..oooooooooooo...",
+    "oooodoooooooodoooo",
+    ".oo.dddddddddd.oo.",
     "...o.o.o..o.o.o...",
     "..o.o.o....o.o.o..",
 };

@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import focus
@@ -25,6 +26,15 @@ log = logging.getLogger(__name__)
 
 DEFAULT_PORT = 7461
 HEARTBEAT_S = 4.0
+
+
+def project_name(cwd: str) -> str:
+    """The git repo's folder name when inside one (not the subfolder Claude happens to be in)."""
+    path = Path(cwd)
+    for candidate in (path, *path.parents):
+        if (candidate / ".git").exists():
+            return candidate.name
+    return path.name
 
 
 def port() -> int:
@@ -42,6 +52,8 @@ class Daemon:
 
     def handle_event(self, event: dict) -> None:
         self._resolve_process(event)
+        if not event.get("name") and event.get("cwd"):
+            event["name"] = project_name(event["cwd"])
         with self.lock:
             changed = self.registry.apply(event)
         log.debug("event %s %s changed=%s", event.get("hook_event_name") or event.get("event"),

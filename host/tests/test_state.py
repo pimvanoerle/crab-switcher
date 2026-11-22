@@ -73,3 +73,38 @@ def test_prune_drops_dead_processes():
     r.apply(ev("SessionStart", "b", pid=2))
     assert r.prune(alive=lambda pid: pid == 1)
     assert set(r.sessions) == {"a"}
+
+
+def test_compacts_into_small_grid_when_sessions_end():
+    r = Registry()
+    for sid in "abcde":
+        r.apply(ev("SessionStart", sid))
+    assert r.sessions["e"].slot == 4
+    r.apply(ev("SessionEnd", "b"))
+    assert r.sessions["e"].slot == 1  # fits 2x2 again: moves into the gap
+    assert [r.sessions[x].slot for x in "acd"] == [0, 2, 3]  # the others stay put
+
+
+def test_no_compaction_while_grid_must_stay_large():
+    r = Registry()
+    for sid in "abcdef":
+        r.apply(ev("SessionStart", sid))
+    r.apply(ev("SessionEnd", "a"))
+    assert r.sessions["f"].slot == 5  # five sessions still need 3x3: nothing moves
+
+
+def test_prune_compacts():
+    r = Registry()
+    for i, sid in enumerate("abcde"):
+        r.apply(ev("SessionStart", sid, pid=10 + i))
+    r.prune(alive=lambda pid: pid != 10)
+    assert r.sessions["e"].slot == 0
+
+
+def test_project_name_uses_git_root(tmp_path):
+    from crab_switcher.bus import project_name
+
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    (tmp_path / "repo" / "firmware" / "main").mkdir(parents=True)
+    assert project_name(str(tmp_path / "repo" / "firmware" / "main")) == "repo"
+    assert project_name(str(tmp_path)) == tmp_path.name
