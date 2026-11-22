@@ -42,10 +42,10 @@
 #define TOUCH_ADDR 0x5A
 #define TOUCH_ACK 0xAB
 
-/* Touch axes relative to the screen, from Waveshare's example (swap, mirror y). */
+/* Touch axes relative to the screen: swap, then mirror x (checked with real taps; Waveshare's example says mirror y). */
 #define TOUCH_SWAP_XY 1
-#define TOUCH_MIRROR_X 0
-#define TOUCH_MIRROR_Y 1
+#define TOUCH_MIRROR_X 1
+#define TOUCH_MIRROR_Y 0
 
 #define CHUNK_ROWS 40
 #define LCD_OPCODE_WRITE_CMD 0x02
