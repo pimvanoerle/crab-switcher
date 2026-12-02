@@ -22,7 +22,11 @@ from pathlib import Path
 
 LOG_FILE = Path.home() / "Library/Logs/crab-switcher.log"
 SETTINGS = Path.home() / ".claude/settings.json"
-HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "PreCompact", "SessionEnd"]
+# PermissionRequest is for Devin, which reads this file but never sends Notification. Claude sends
+# both for a permission prompt; they set the same tile, and a silent PermissionRequest hook leaves
+# the prompt to the user.
+HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "PermissionRequest",
+               "Stop", "PreCompact", "SessionEnd"]
 HOOK_MARK = "crab hook"
 CODEX_DIR = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 CODEX_HOOKS = CODEX_DIR / "hooks.json"
