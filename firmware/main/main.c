@@ -31,7 +31,7 @@
 #include "board.h"
 #include "ui.h"
 
-#define FW_VERSION "0.1.0"
+#define FW_VERSION "0.1.1"
 #define LINE_MAX_LEN 2048
 
 static SemaphoreHandle_t s_out_lock;

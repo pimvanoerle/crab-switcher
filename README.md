@@ -85,6 +85,16 @@ From a clone, `pip install -e host` works too. The display remembers nothing
 about the computer, so you can move it between machines that both have the
 host tool: plug it in and the next hook picks it up.
 
+To upgrade, reinstall, restart the daemon (it keeps running the old code and holds the
+serial port) and reflash if the firmware changed:
+
+```sh
+~/.crab-switcher/bin/pip install --upgrade --force-reinstall "git+https://github.com/pimvanoerle/crab-switcher#subdirectory=host"
+pkill -f "crab daemon"      # the next hook starts the new one
+```
+
+If you change `firmware/sdkconfig.defaults`, delete `firmware/sdkconfig` before building.
+
 That is all: the first hook starts the daemon. Check on it with:
 
 ```sh

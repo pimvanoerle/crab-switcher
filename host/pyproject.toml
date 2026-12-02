@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crab-switcher"
-version = "0.1.0"
+version = "0.1.1"
 description = "A crab per Claude Code session on an ESP32 touch screen; tap one to jump to its terminal."
 readme = "README.md"
 license = { text = "MIT" }

@@ -96,6 +96,8 @@ def _terminal_info() -> dict:
         "term_program": os.environ.get("TERM_PROGRAM", ""),
         "term_session": os.environ.get("ITERM_SESSION_ID") or os.environ.get("TERM_SESSION_ID", ""),
         "name": os.environ.get("CRAB_NAME", ""),
+        # Devin exports this to its hooks; trust it over the process walk, which can hit an outer agent.
+        "agent_hint": "devin" if os.environ.get("DEVIN_PROJECT_DIR") else "",
     }
 
 

@@ -64,6 +64,7 @@ class Daemon:
     def _resolve_process(self, event: dict) -> None:
         """Hooks send only their parent pid; find the claude process and tty once per session."""
         ppid = int(event.pop("ppid", 0) or 0)
+        hint = event.pop("agent_hint", "")
         if not ppid or event.get("pid"):
             return
         with self.lock:
@@ -72,6 +73,8 @@ class Daemon:
                 return
         # The hook is still waiting for our reply, so its process chain is intact.
         event["pid"], tty, event["agent"] = find_agent(ppid)
+        if hint:
+            event["agent"] = hint
         if tty:
             event["tty"] = tty
 

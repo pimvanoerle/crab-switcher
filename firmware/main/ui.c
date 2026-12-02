@@ -162,7 +162,9 @@ static void draw_crab(const char *const *rows, tile_agent_t agent, int x, int y,
     }
     sprite(rows, CRAB_H, x, y, s, shell, dark);
     if (acc) {
-        sprite(acc, ACC_H, x, y, s, shell, dark);
+        /* The Codex prompt floats two cells above the head instead of sitting on the eye stalks. */
+        int lift = (agent == AGENT_CODEX) ? 2 * s : 0;
+        sprite(acc, ACC_H, x, y - lift, s, shell, dark);
     }
 }
 
