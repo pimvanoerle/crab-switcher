@@ -119,7 +119,8 @@ The crab tells the agents apart by the process the hook runs under:
 | Codex | periwinkle, floating `>_` | `crab install` also writes `~/.codex/hooks.json` when `~/.codex` exists (or with `--codex`); run `/hooks` in Codex once to trust them |
 
 Codex and Devin have `PermissionRequest` instead of Claude's `Notification`, so
-a permission prompt still flashes the tile. Devin sends no working directory, so
+`crab install` hooks that too and a permission prompt still flashes the tile
+(Devin users who installed before 0.1.2: run `crab install` again to get it). Devin sends no working directory, so
 the tile is named after `$DEVIN_PROJECT_DIR` (or the hook's own directory). If you
 set `read_config_from.claude` to `false` for Devin, add the hooks to its own
 `~/.config/devin/config.json` instead. The firmware needs reflashing to learn the
