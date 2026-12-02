@@ -72,7 +72,7 @@ class Daemon:
             if known and known.pid:
                 return
         # The hook is still waiting for our reply, so its process chain is intact.
-        event["pid"], tty, event["agent"] = find_agent(ppid)
+        event["pid"], tty, event["agent"] = find_agent(ppid, event.get("cwd", ""))
         if hint:
             event["agent"] = hint
         if tty:
