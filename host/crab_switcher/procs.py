@@ -26,17 +26,27 @@ def find_agent(start_pid: int) -> tuple[int, str, str]:
     """
     table = _process_table()
     pid, fallback = start_pid, (0, "", "claude")
+    found, found_pid = "", 0
     for _ in range(32):
         if pid not in table or pid <= 1:
             break
         ppid, tty, comm = table[pid]
         has_tty = tty not in ("??", "-", "")
         name = os.path.basename(comm)
-        if name in AGENTS:
-            return pid, f"/dev/{tty}" if has_tty else "", name
-        if has_tty and not fallback[0]:
+        if found:
+            # Agent process had no terminal (e.g. Codex's background app-server
+            # runs the hooks): adopt the nearest ancestor that has one.
+            if has_tty:
+                return pid, f"/dev/{tty}", found
+        elif name in AGENTS:
+            if has_tty:
+                return pid, f"/dev/{tty}", name
+            found, found_pid = name, pid
+        elif has_tty and not fallback[0]:
             fallback = (pid, f"/dev/{tty}", "claude")
         pid = ppid
+    if found:
+        return found_pid, "", found
     return fallback
 
 
