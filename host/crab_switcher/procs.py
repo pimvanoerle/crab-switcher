@@ -15,21 +15,32 @@ def _process_table() -> dict[int, tuple[int, str, str]]:
     return table
 
 
-def find_claude(start_pid: int) -> tuple[int, str]:
-    """(pid, tty) of the nearest `claude` process at or above start_pid.
+AGENTS = ("claude", "codex", "devin")
 
-    Falls back to the nearest process with a terminal, then (0, "").
+
+def find_agent(start_pid: int) -> tuple[int, str, str]:
+    """(pid, tty, agent) of the nearest coding-agent process at or above start_pid.
+
+    `agent` is one of AGENTS. Falls back to the nearest process with a terminal
+    (agent "claude"), then (0, "", "claude").
     """
     table = _process_table()
-    pid, fallback = start_pid, (0, "")
+    pid, fallback = start_pid, (0, "", "claude")
     for _ in range(32):
         if pid not in table or pid <= 1:
             break
         ppid, tty, comm = table[pid]
         has_tty = tty not in ("??", "-", "")
-        if os.path.basename(comm) == "claude":
-            return pid, f"/dev/{tty}" if has_tty else ""
+        name = os.path.basename(comm)
+        if name in AGENTS:
+            return pid, f"/dev/{tty}" if has_tty else "", name
         if has_tty and not fallback[0]:
-            fallback = (pid, f"/dev/{tty}")
+            fallback = (pid, f"/dev/{tty}", "claude")
         pid = ppid
     return fallback
+
+
+def find_claude(start_pid: int) -> tuple[int, str]:
+    """(pid, tty) of the nearest agent process; kept for `crab need`."""
+    pid, tty, _ = find_agent(start_pid)
+    return pid, tty

@@ -28,7 +28,8 @@ class Session:
     tty: str = ""            # e.g. /dev/ttys004, used to find the terminal tab
     term_program: str = ""   # $TERM_PROGRAM: Apple_Terminal, iTerm.app, vscode, ...
     term_session: str = ""   # $ITERM_SESSION_ID and the like, when available
-    pid: int = 0             # the claude process, to notice sessions that died
+    pid: int = 0             # the agent process, to notice sessions that died
+    agent: str = "claude"    # claude | codex | devin: picks the crab's colours and hat
     updated: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
@@ -103,6 +104,7 @@ class Registry:
             term_program=event.get("term_program") or "",
             term_session=event.get("term_session") or "",
             pid=pid,
+            agent=event.get("agent") or "claude",
         )
         self.sessions[sid] = session
         return session
@@ -141,6 +143,8 @@ class Registry:
             session.state, session.note = IDLE, ""
         elif name == "Notification":
             session.state, session.note = _note_for_notification(event)
+        elif name == "PermissionRequest":  # Codex and Devin have this instead of Notification
+            session.state, session.note = ATTENTION, "PERMISSION"
         elif name == "need":
             session.state = ATTENTION
             session.note = (event.get("message") or "NEEDS YOU")[:24]
@@ -178,7 +182,7 @@ class Registry:
 
     def tiles(self) -> list[dict]:
         return [
-            {"slot": s.slot, "state": s.state, "name": s.name[:31], "note": s.note[:31]}
+            {"slot": s.slot, "state": s.state, "name": s.name[:31], "note": s.note[:31], "agent": s.agent}
             for s in sorted(self.sessions.values(), key=lambda s: s.slot)
         ]
 

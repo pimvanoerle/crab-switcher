@@ -32,6 +32,17 @@ def test_lifecycle_states():
     assert (r.sessions["a"].state, r.sessions["a"].note) == (IDLE, "WAITING")
 
 
+def test_agent_kind_and_permission_request():
+    r = Registry()
+    r.apply(ev("SessionStart", "x", agent="codex"))
+    r.apply(ev("SessionStart", "y"))
+    assert [t["agent"] for t in r.tiles()] == ["codex", "claude"]
+    r.apply(ev("PermissionRequest", "x"))
+    assert (r.sessions["x"].state, r.sessions["x"].note) == (ATTENTION, "PERMISSION")
+    r.apply(ev("PostToolUse", "x"))
+    assert r.sessions["x"].state == WORKING
+
+
 def test_unchanged_event_reports_no_change():
     r = Registry()
     assert r.apply(ev("UserPromptSubmit"))

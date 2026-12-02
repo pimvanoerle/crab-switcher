@@ -45,6 +45,26 @@ static const char *const CRAB_UP[CRAB_H] = {
     ".o.o.o......o.o.o.",
 };
 
+/* Headgear for the other agents, drawn over the top 4 rows of any crab pose
+ * ('y' yellow, 'a' white). Claude's crab goes bare-headed. */
+#define ACC_H 4
+
+/* Devin: a hard hat, because it builds things. */
+static const char *const ACC_DEVIN[ACC_H] = {
+    "..................",
+    "........yy........",
+    "......yyyyyy......",
+    ".....yyyyyyyy.....",
+};
+
+/* Codex: a `>_` terminal prompt hovering over its head. */
+static const char *const ACC_CODEX[ACC_H] = {
+    "......a...........",
+    ".......a..........",
+    "......a..aaa......",
+    "..................",
+};
+
 /* Working: the resting crab with its right claw snipped open for a moment.
  * Deliberately small: a busy crab should not pull the eye like an alert. */
 static const char *const CRAB_SNIP[CRAB_H] = {

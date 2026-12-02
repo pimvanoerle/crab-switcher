@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import focus
 from .device import Device
-from .procs import find_claude
+from .procs import find_agent
 from .state import Registry
 
 log = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ class Daemon:
             if known and known.pid:
                 return
         # The hook is still waiting for our reply, so its process chain is intact.
-        event["pid"], tty = find_claude(ppid)
+        event["pid"], tty, event["agent"] = find_agent(ppid)
         if tty:
             event["tty"] = tty
 
