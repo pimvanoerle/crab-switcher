@@ -178,10 +178,13 @@ void hosts_hello(int link, const char *id, const char *name)
         xSemaphoreGive(s_lock);
         return;
     }
+    bool arrived = false; /* first hello on this link, and not just a USB/Bluetooth handover */
     if (strncmp(s_hosts[i].id, id, sizeof(s_hosts[i].id) - 1) != 0) {
+        arrived = true;
         /* The same laptop on another link already? Then this link takes it over. */
         for (int j = 0; j < LINK_COUNT; j++) {
             if (j != i && s_hosts[j].used && strncmp(s_hosts[j].id, id, sizeof(s_hosts[j].id) - 1) == 0) {
+                arrived = !live(j, now);
                 s_hosts[j].link = link;
                 s_hosts[j].seen_us = now;
                 s_hosts[i].used = false;
@@ -198,6 +201,11 @@ void hosts_hello(int link, const char *id, const char *name)
         strncpy(s_hosts[i].name, name, sizeof(s_hosts[i].name) - 1);
     }
     show_locked(now);
+    /* Say so when a laptop (re)connects, e.g. after waking up; but leave a screen
+     * that was switched off by hand alone. */
+    if (arrived && !ui_off_by_hand()) {
+        ui_show_card(s_hosts[i].name, NULL, "CONNECTED", CARD_MS);
+    }
     xSemaphoreGive(s_lock);
 }
 

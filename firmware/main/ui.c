@@ -677,3 +677,14 @@ bool ui_wake(void)
     xSemaphoreGive(s_lock);
     return was_off;
 }
+
+bool ui_off_by_hand(void)
+{
+    if (!s_lock) {
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool off = s_screen == SCREEN_OFF_BY_HAND;
+    xSemaphoreGive(s_lock);
+    return off;
+}

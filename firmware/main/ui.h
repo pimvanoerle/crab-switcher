@@ -60,3 +60,4 @@ void ui_set_on_battery(bool on_battery);
 /* Screen on/off by hand (the PWR key). A tap or key press while off only wakes it. */
 void ui_toggle_screen(void);
 bool ui_wake(void); /* true if it was off */
+bool ui_off_by_hand(void); /* switched off with PWR (not the idle timeout) */
