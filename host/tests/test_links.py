@@ -1,5 +1,5 @@
 from crab_switcher import device
-from crab_switcher.ble import LineBuffer, chunks
+from crab_switcher.ble import LineBuffer, chunks, describe
 from crab_switcher.config import display_name
 
 
@@ -19,6 +19,12 @@ def test_line_buffer_joins_chunks_and_skips_noise():
     assert got == [{"ev": "tap", "slot": 1}]
     lines.feed(b'"slot":2}\n')
     assert got[-1] == {"ev": "hold", "slot": 2}
+
+
+def test_describe_names_errors_without_a_message():
+    assert describe(TimeoutError()) == "TimeoutError"
+    assert describe(OSError("  ")) == "OSError"
+    assert describe(RuntimeError("Bluetooth device is turned off")) == "RuntimeError: Bluetooth device is turned off"
 
 
 def test_chunks_cover_the_data_in_order():

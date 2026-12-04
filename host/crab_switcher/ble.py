@@ -38,6 +38,12 @@ class LinkLost(Exception):
     pass
 
 
+def describe(e: BaseException) -> str:
+    """An exception for the log. bleak's timeouts and some CoreBluetooth errors have no message."""
+    msg = str(e).strip()
+    return f"{type(e).__name__}: {msg}" if msg else type(e).__name__
+
+
 class LineBuffer:
     """Reassembles JSON lines from notification chunks."""
 
@@ -136,7 +142,7 @@ class BleLink:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # bleak raises a variety; all mean "try again later"
-                log.info("bluetooth: %s; retrying in %.0f s", e or type(e).__name__, backoff)
+                log.info("bluetooth: %s; retrying in %.0f s", describe(e), backoff)
                 backoff = min(backoff * 1.5, RETRY_MAX_S)
             await asyncio.sleep(backoff)
 
