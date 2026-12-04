@@ -71,6 +71,9 @@ From inside a session, Claude (or you) can raise a flag on its own tile:
 crab need "review the plan"
 ```
 
+The flag stays up while the session carries on working. It clears when you
+send your next prompt or hold the tile.
+
 ## Hardware
 
 [Waveshare ESP32-C6-Touch-AMOLED-2.16](https://docs.waveshare.com/ESP32-C6-Touch-AMOLED-2.16):

@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from typing import Callable
 
 from . import config
@@ -23,6 +24,18 @@ log = logging.getLogger(__name__)
 SERVICE = "8f1c0001-7b2a-4d8e-9a43-63726162c0de"
 RX = "8f1c0002-7b2a-4d8e-9a43-63726162c0de"  # host -> display (write)
 TX = "8f1c0003-7b2a-4d8e-9a43-63726162c0de"  # display -> host (notify)
+
+HEARTBEAT_ID = "hb"
+HEARTBEAT_S = 10.0   # ping the display this often...
+SILENT_S = 25.0      # ...and give up on the link after this long without a word back
+SLEPT_S = 15.0       # a gap this long in our 1 s loop means the computer slept
+STEP_TIMEOUT_S = 20.0
+RETRY_MIN_S = 2.0
+RETRY_MAX_S = 10.0
+
+
+class LinkLost(Exception):
+    pass
 
 
 class LineBuffer:
@@ -111,7 +124,7 @@ class BleLink:
 
     async def _main(self) -> None:
         self._loop = asyncio.get_running_loop()
-        backoff = 2.0
+        backoff = RETRY_MIN_S
         while not self._stop.is_set():
             paired = config.paired_display()
             if not paired:
@@ -119,12 +132,12 @@ class BleLink:
                 continue
             try:
                 await self._session(paired["address"])
-                backoff = 2.0
+                backoff = RETRY_MIN_S
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # bleak raises a variety; all mean "try again later"
-                log.debug("bluetooth: %s", e)
-                backoff = min(backoff * 1.5, 30.0)
+                log.info("bluetooth: %s; retrying in %.0f s", e or type(e).__name__, backoff)
+                backoff = min(backoff * 1.5, RETRY_MAX_S)
             await asyncio.sleep(backoff)
 
     async def _session(self, address: str) -> None:
@@ -132,25 +145,59 @@ class BleLink:
 
         device = await BleakScanner.find_device_by_address(address, timeout=10.0)
         if device is None:
-            return
+            raise LinkLost("display not found")
         gone = asyncio.Event()
-        lines = LineBuffer(self.on_event)
-        async with BleakClient(device, disconnected_callback=lambda _c: self._loop.call_soon_threadsafe(gone.set)) as client:
-            await client.start_notify(TX, lambda _h, data: lines.feed(bytes(data)))
+        heard = [time.monotonic()]  # anything from the display proves the link is alive
+
+        def on_message(msg: dict) -> None:
+            heard[0] = time.monotonic()
+            if msg.get("id") != HEARTBEAT_ID:
+                self.on_event(msg)
+
+        lines = LineBuffer(on_message)
+        client = BleakClient(device, timeout=15.0,
+                             disconnected_callback=lambda _c: self._loop.call_soon_threadsafe(gone.set))
+        # Every step has a time limit: after a laptop wakes up, CoreBluetooth calls can hang forever.
+        await asyncio.wait_for(client.connect(), STEP_TIMEOUT_S)
+        try:
+            await asyncio.wait_for(client.start_notify(TX, lambda _h, data: lines.feed(bytes(data))), STEP_TIMEOUT_S)
             self._queue = asyncio.Queue(maxsize=16)
             self.name = device.name or address
             self._connected = True
             log.info("display connected over bluetooth (%s)", self.name)
             try:
                 self.on_up()
-                while not gone.is_set() and not self._stop.is_set():
-                    try:
-                        msg = await asyncio.wait_for(self._queue.get(), timeout=1.0)
-                    except asyncio.TimeoutError:
-                        continue
-                    await write_line(client, msg)
+                await self._pump(client, gone, heard)
             finally:
                 self._connected = False
                 self._queue = None
-                log.info("bluetooth display disconnected")
                 self.on_down()
+        finally:
+            try:
+                await asyncio.wait_for(client.disconnect(), 5.0)
+            except Exception:
+                pass
+
+    async def _pump(self, client, gone: asyncio.Event, heard: list) -> None:
+        """Write queued lines until the link drops, goes silent, or the laptop has slept."""
+        wall = time.time()
+        next_ping = time.monotonic() + HEARTBEAT_S
+        while not self._stop.is_set():
+            if gone.is_set():
+                raise LinkLost("display disconnected")
+            # time.time() keeps counting through sleep (monotonic does not on macOS): a jump means we slept,
+            # and the link from before is not to be trusted.
+            if time.time() - wall > SLEPT_S:
+                raise LinkLost("computer was asleep, reconnecting")
+            wall = time.time()
+            now = time.monotonic()
+            if now - heard[0] > SILENT_S:
+                raise LinkLost(f"no reply from the display for {SILENT_S:.0f} s")
+            if now >= next_ping:
+                next_ping = now + HEARTBEAT_S
+                self._enqueue({"cmd": "ping", "id": HEARTBEAT_ID})  # the display answers anything with an id
+            try:
+                msg = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                continue
+            await asyncio.wait_for(write_line(client, msg), STEP_TIMEOUT_S)
