@@ -10,8 +10,9 @@
 
 void hosts_init(void);
 
-/* Every message from a link: creates a host for it if needed, keeps it alive. */
-void hosts_seen(int link);
+/* Every message from a link keeps its host alive. Only messages that are about a
+ * laptop (hello, tiles) may create one: a standby link that only pings is not a laptop. */
+void hosts_seen(int link, bool create);
 
 /* The host tells us who it is (a stable id and a name to show). The same id on a
  * new link is the same laptop, e.g. moving from USB to Bluetooth. */

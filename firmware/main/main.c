@@ -47,7 +47,7 @@
 #include "hosts.h"
 #include "ui.h"
 
-#define FW_VERSION "0.2.1"
+#define FW_VERSION "0.2.2"
 #define LINE_MAX_LEN 2048
 #define LOW_BATTERY 15   /* badge at or below this percentage... */
 #define BATTERY_OK 20    /* ...until it is back above this, or charging */
@@ -213,7 +213,10 @@ static void handle_line(int link, const char *line)
     const char *err = NULL;
     cJSON *data = NULL;
 
-    hosts_seen(link);
+    /* A laptop's standby Bluetooth link (it is on USB) only sends pings: no host for that. */
+    bool about_a_host = cJSON_IsString(cmd) &&
+                        (strcmp(cmd->valuestring, "hello") == 0 || strcmp(cmd->valuestring, "tiles") == 0);
+    hosts_seen(link, about_a_host);
     if (!req) {
         err = "invalid JSON";
     } else if (!cJSON_IsString(cmd)) {
