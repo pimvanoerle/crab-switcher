@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+import subprocess
 import threading
 import time
 from typing import Callable
@@ -36,6 +38,27 @@ RETRY_MAX_S = 10.0
 
 class LinkLost(Exception):
     pass
+
+
+def idle_seconds() -> float | None:
+    """Seconds since the last key press, click or touch on this Mac (None if unknown)."""
+    try:
+        out = subprocess.run(["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"],
+                             capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r'"HIDIdleTime" = (\d+)', out)
+    return int(m.group(1)) / 1e9 if m else None
+
+
+def someone_is_back(woke_at: float, idle: float | None, now: float, margin: float = 30.0) -> bool:
+    """After a sleep, has a person used the computer since it woke?
+
+    A closed MacBook dark-wakes every few minutes (Power Nap) with nobody at it. Reconnecting then would
+    tell the display this laptop is back, keep its screen from going dark on battery, and flash a
+    CONNECTED card each time. The margin covers input that came just before we noticed the wake.
+    """
+    return idle is None or idle < (now - woke_at) + margin
 
 
 def describe(e: BaseException) -> str:
@@ -97,6 +120,7 @@ class BleLink:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._queue: asyncio.Queue | None = None
         self._connected = False
+        self._woke_at: float | None = None  # set after a sleep, until someone uses the computer
         self._stop = threading.Event()
 
     @property
@@ -136,6 +160,12 @@ class BleLink:
             if not paired:
                 await asyncio.sleep(5.0)  # `crab pair` may write it any time
                 continue
+            if self._woke_at is not None:
+                if not someone_is_back(self._woke_at, idle_seconds(), time.time()):
+                    await self._nap(5.0)  # a dark wake: stay off the display
+                    continue
+                log.info("someone is using the computer again: reconnecting over bluetooth")
+                self._woke_at = None
             try:
                 await self._session(paired["address"])
                 backoff = RETRY_MIN_S
@@ -144,7 +174,14 @@ class BleLink:
             except Exception as e:  # bleak raises a variety; all mean "try again later"
                 log.info("bluetooth: %s; retrying in %.0f s", describe(e), backoff)
                 backoff = min(backoff * 1.5, RETRY_MAX_S)
-            await asyncio.sleep(backoff)
+            await self._nap(backoff)
+
+    async def _nap(self, seconds: float) -> None:
+        """Sleep, noticing if the computer slept meanwhile (the wall clock jumps)."""
+        before = time.time()
+        await asyncio.sleep(seconds)
+        if time.time() - before > seconds + SLEPT_S:
+            self._woke_at = time.time()
 
     async def _session(self, address: str) -> None:
         from bleak import BleakClient, BleakScanner
@@ -194,7 +231,8 @@ class BleLink:
             # time.time() keeps counting through sleep (monotonic does not on macOS): a jump means we slept,
             # and the link from before is not to be trusted.
             if time.time() - wall > SLEPT_S:
-                raise LinkLost("computer was asleep, reconnecting")
+                self._woke_at = time.time()
+                raise LinkLost("computer was asleep; reconnecting once someone uses it")
             wall = time.time()
             now = time.monotonic()
             if now - heard[0] > SILENT_S:

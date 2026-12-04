@@ -104,3 +104,20 @@ def test_pump_pings_and_gives_up_on_a_silent_display(monkeypatch):
 def test_pump_reconnects_after_the_computer_slept(monkeypatch):
     msg, _ = run_pump(monkeypatch, heard_at=1e12, clock_jump=3600.0)  # the display is chatty; only the clock jumps
     assert "asleep" in msg
+
+
+def test_dark_wake_stays_off_the_display_until_someone_is_back():
+    woke = 1000.0
+    # Power Nap: nobody has touched the Mac since the lid closed 7 minutes ago.
+    assert not ble.someone_is_back(woke, idle=420.0, now=woke + 5)
+    # Lid opened, password typed after we noticed the wake.
+    assert ble.someone_is_back(woke, idle=2.0, now=woke + 5)
+    # Typed just before we noticed: within the margin.
+    assert ble.someone_is_back(woke, idle=20.0, now=woke + 1)
+    # Can't tell: don't hold the link back.
+    assert ble.someone_is_back(woke, idle=None, now=woke + 1)
+
+
+def test_idle_seconds_reads_this_mac():
+    idle = ble.idle_seconds()
+    assert idle is None or idle >= 0
