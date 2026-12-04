@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crab-switcher"
-version = "0.1.0"
+version = "0.2.0"
 description = "A crab per Claude Code session on an ESP32 touch screen; tap one to jump to its terminal."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
-dependencies = ["pyserial>=3.5"]
+dependencies = ["pyserial>=3.5", "bleak>=0.22"]
 
 [project.optional-dependencies]
 dev = ["pytest", "pillow"]

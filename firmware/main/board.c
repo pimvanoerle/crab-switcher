@@ -3,6 +3,10 @@
  * 480x480 CO5300 AMOLED over QSPI, CST9220 touch (CST9217 protocol) and an
  * AXP2101 PMIC, both on one I2C bus.
  *
+ * Buttons (from the schematic): BOOT is GPIO9, the side key marked IO10 is
+ * GPIO10, and PWR goes to the PMIC, which reports short presses over I2C (its
+ * IRQ line is not wired to the ESP32, so it is polled).
+ *
  * Panel bring-up comes from matter-debugger, where it runs on this board.
  */
 #include "board.h"
@@ -33,11 +37,29 @@
 #define PIN_LCD_CS 15 /* Waveshare's user_config.h says 5: wrong on this board */
 #define PIN_TOUCH_RST 11
 #define PIN_BOOT_BUTTON 9
+#define PIN_IO10_BUTTON 10
 
 #define PMIC_ADDR 0x34
+#define PMIC_REG_STATUS1 0x00   /* bit5: VBUS good, bit3: battery present */
+#define PMIC_REG_STATUS2 0x01   /* bits 6:5: 01 charging, 10 discharging */
+#define PMIC_REG_GAUGE_CTRL 0x18 /* bit3: fuel gauge on */
+#define PMIC_REG_ADC_ENABLE 0x30 /* bit0: battery voltage */
+#define PMIC_REG_VBAT_H 0x34
+#define PMIC_REG_VBAT_L 0x35
+#define PMIC_REG_IRQ_EN2 0x41
+#define PMIC_REG_IRQ_STATUS2 0x49 /* bit3: PWR short press, bit2: long press; write 1 to clear */
+#define PMIC_IRQ_PKEY_SHORT 0x08
+#define PMIC_REG_CHG_CURRENT 0x62 /* 0-8: 25 mA steps, 9-16: 300-1000 mA */
+#define PMIC_REG_CHG_VOLTAGE 0x64 /* bits 2:0, 3 = 4.2 V */
+#define PMIC_REG_BAT_PERCENT 0xA4
 #define PMIC_REG_LDO_ONOFF 0x90
 #define PMIC_REG_ALDO3_VOLT 0x94 /* 0.5 V + 0.1 V per step */
 #define PMIC_ALDO3_BIT 0x04
+
+/* The battery's capacity is unknown (whatever came with the board), so charge
+ * gently: 200 mA is within 1C for any cell from 200 mAh up. */
+#define PMIC_CHARGE_CODE 8 /* 200 mA */
+#define PMIC_CHARGE_4V2 3
 
 #define TOUCH_ADDR 0x5A
 #define TOUCH_ACK 0xAB
@@ -52,6 +74,7 @@
 
 static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_touch;
+static i2c_master_dev_handle_t s_pmic;
 static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_panel_handle_t s_panel;
 static SemaphoreHandle_t s_flushed;
@@ -72,13 +95,38 @@ static esp_err_t pmic_write(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t va
     return i2c_master_transmit(dev, buf, sizeof(buf), 200);
 }
 
+static esp_err_t pmic_read(uint8_t reg, uint8_t *value)
+{
+    return i2c_master_transmit_receive(s_pmic, &reg, 1, value, 1, 200);
+}
+
+/* Battery sensing, the PWR key and a charge current that suits a small cell. */
+static void pmic_setup(void)
+{
+    uint8_t v;
+    if (pmic_read(PMIC_REG_GAUGE_CTRL, &v) == ESP_OK) {
+        pmic_write(s_pmic, PMIC_REG_GAUGE_CTRL, v | 0x08);
+    }
+    if (pmic_read(PMIC_REG_ADC_ENABLE, &v) == ESP_OK) {
+        pmic_write(s_pmic, PMIC_REG_ADC_ENABLE, v | 0x01);
+    }
+    if (pmic_read(PMIC_REG_IRQ_EN2, &v) == ESP_OK) {
+        pmic_write(s_pmic, PMIC_REG_IRQ_EN2, v | PMIC_IRQ_PKEY_SHORT);
+    }
+    pmic_write(s_pmic, PMIC_REG_IRQ_STATUS2, 0xFF); /* forget presses from before boot */
+    if (pmic_read(PMIC_REG_CHG_CURRENT, &v) == ESP_OK) {
+        ESP_LOGI(TAG, "charge current code was %d, setting %d", v & 0x1F, PMIC_CHARGE_CODE);
+        pmic_write(s_pmic, PMIC_REG_CHG_CURRENT, (v & ~0x1F) | PMIC_CHARGE_CODE);
+    }
+    if (pmic_read(PMIC_REG_CHG_VOLTAGE, &v) == ESP_OK) {
+        pmic_write(s_pmic, PMIC_REG_CHG_VOLTAGE, (v & ~0x07) | PMIC_CHARGE_4V2);
+    }
+}
+
 /* The panel's supply (ALDO3) doubles as its reset: switch it off and on. */
 static esp_err_t panel_power_cycle(void)
 {
-    i2c_device_config_t cfg = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = PMIC_ADDR, .scl_speed_hz = 100000};
-    i2c_master_dev_handle_t pmic;
-    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_bus, &cfg, &pmic), TAG, "pmic");
-
+    i2c_master_dev_handle_t pmic = s_pmic;
     uint8_t reg = PMIC_REG_LDO_ONOFF, onoff = 0;
     ESP_RETURN_ON_ERROR(i2c_master_transmit_receive(pmic, &reg, 1, &onoff, 1, 200), TAG, "pmic read");
     ESP_RETURN_ON_ERROR(pmic_write(pmic, PMIC_REG_ALDO3_VOLT, (3300 - 500) / 100), TAG, "aldo3 volt");
@@ -181,12 +229,19 @@ esp_err_t board_init(void)
     if (i2c_master_probe(s_bus, PMIC_ADDR, 100) != ESP_OK) {
         return ESP_ERR_NOT_FOUND; /* not this board */
     }
+    i2c_device_config_t pmic_cfg = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = PMIC_ADDR, .scl_speed_hz = 100000};
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_bus, &pmic_cfg, &s_pmic), TAG, "pmic");
     ESP_RETURN_ON_ERROR(panel_power_cycle(), TAG, "panel power");
+    pmic_setup();
     ESP_RETURN_ON_ERROR(panel_init(), TAG, "panel");
     touch_init(); /* the screen is still useful without touch */
 
-    gpio_config_t boot = {.pin_bit_mask = 1ULL << PIN_BOOT_BUTTON, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
-    gpio_config(&boot);
+    gpio_config_t keys = {
+        .pin_bit_mask = (1ULL << PIN_BOOT_BUTTON) | (1ULL << PIN_IO10_BUTTON),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&keys);
     return ESP_OK;
 }
 
@@ -253,7 +308,47 @@ bool board_touch_read(int *x, int *y, int *raw_x, int *raw_y)
     return true;
 }
 
-bool board_boot_pressed(void)
+bool board_key_down(board_key_t key)
 {
-    return gpio_get_level(PIN_BOOT_BUTTON) == 0;
+    switch (key) {
+    case BOARD_KEY_BOOT: return gpio_get_level(PIN_BOOT_BUTTON) == 0;
+    case BOARD_KEY_IO10: return gpio_get_level(PIN_IO10_BUTTON) == 0;
+    case BOARD_KEY_PWR: {
+        /* The PMIC latches a short press; reading clears it. */
+        uint8_t v = 0;
+        if (!s_pmic || pmic_read(PMIC_REG_IRQ_STATUS2, &v) != ESP_OK || !(v & PMIC_IRQ_PKEY_SHORT)) {
+            return false;
+        }
+        pmic_write(s_pmic, PMIC_REG_IRQ_STATUS2, PMIC_IRQ_PKEY_SHORT);
+        return true;
+    }
+    }
+    return false;
+}
+
+bool board_battery(board_battery_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->percent = -1;
+    uint8_t s1, s2, hi, lo, pct;
+    if (!s_pmic || pmic_read(PMIC_REG_STATUS1, &s1) != ESP_OK || pmic_read(PMIC_REG_STATUS2, &s2) != ESP_OK) {
+        return false;
+    }
+    out->usb = (s1 & 0x20) != 0;
+    out->present = (s1 & 0x08) != 0;
+    out->charging = ((s2 >> 5) & 0x03) == 0x01;
+    if (!out->present) {
+        return true;
+    }
+    if (pmic_read(PMIC_REG_VBAT_H, &hi) == ESP_OK && pmic_read(PMIC_REG_VBAT_L, &lo) == ESP_OK) {
+        out->millivolts = ((hi & 0x3F) << 8) | lo;
+    }
+    if (pmic_read(PMIC_REG_BAT_PERCENT, &pct) == ESP_OK && pct <= 100) {
+        out->percent = pct;
+    } else if (out->millivolts > 0) {
+        /* Rough LiPo curve if the gauge has nothing: 3.4 V empty, 4.1 V full. */
+        int p = (out->millivolts - 3400) * 100 / 700;
+        out->percent = p < 0 ? 0 : (p > 100 ? 100 : p);
+    }
+    return true;
 }

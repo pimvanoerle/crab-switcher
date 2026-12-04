@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define UI_MAX_TILES 9
@@ -33,3 +34,21 @@ void ui_host_seen(void);
 
 /* Upper limit for the automatic brightness, 0-255. */
 void ui_set_max_brightness(uint8_t level);
+
+/* A card over the tiles: a title, big text (or a crab when NULL) and a footer.
+ * ms < 0 keeps it up until ui_clear_card(). Showing a card wakes the screen. */
+void ui_show_card(const char *title, const char *big, const char *footer, int ms);
+void ui_clear_card(void);
+
+/* Another host (laptop) not on screen has a session that needs you. */
+void ui_set_elsewhere(bool alert);
+
+/* Battery badge: 0-100 shows it, -1 hides it. */
+void ui_set_battery(int percent);
+
+/* Running on battery: the screen turns itself off when no host is around. */
+void ui_set_on_battery(bool on_battery);
+
+/* Screen on/off by hand (the PWR key). A tap or key press while off only wakes it. */
+void ui_toggle_screen(void);
+bool ui_wake(void); /* true if it was off */
