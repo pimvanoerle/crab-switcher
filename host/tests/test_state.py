@@ -119,3 +119,27 @@ def test_project_name_uses_git_root(tmp_path):
     (tmp_path / "repo" / "firmware" / "main").mkdir(parents=True)
     assert project_name(str(tmp_path / "repo" / "firmware" / "main")) == "repo"
     assert project_name(str(tmp_path)) == tmp_path.name
+
+
+def test_need_flag_survives_its_own_tool_call_until_answered():
+    r = Registry()
+    r.apply(ev("UserPromptSubmit", pid=7))
+    r.apply({"event": "need", "pid": 7, "message": "REVIEW THE PLAN"})
+    for later in ("PostToolUse", "Stop", "PreCompact"):  # the call that ran `crab need`, then the turn ends
+        r.apply(ev(later))
+        assert (r.sessions["a"].state, r.sessions["a"].note) == (ATTENTION, "REVIEW THE PLAN")
+    r.apply(ev("UserPromptSubmit"))  # Pim answered
+    assert r.sessions["a"].state == WORKING
+
+
+def test_need_flag_comes_back_after_a_permission_prompt_and_hold_clears_it():
+    r = Registry()
+    r.apply(ev("UserPromptSubmit", pid=7))
+    r.apply({"event": "need", "pid": 7, "message": "LOOK"})
+    r.apply(ev("Notification", notification_type="permission_prompt"))
+    assert r.sessions["a"].note == "PERMISSION"
+    r.apply(ev("PostToolUse"))  # permission granted: back to the flag, not to WORKING
+    assert r.sessions["a"].note == "LOOK"
+    r.apply(ev("dismiss"))
+    r.apply(ev("PostToolUse"))
+    assert r.sessions["a"].state == WORKING

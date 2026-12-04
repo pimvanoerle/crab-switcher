@@ -30,6 +30,7 @@ class Session:
     term_session: str = ""   # $ITERM_SESSION_ID and the like, when available
     pid: int = 0             # the agent process, to notice sessions that died
     agent: str = "claude"    # claude | codex | devin: picks the crab's colours and hat
+    flag: str = ""           # a `crab need` message: stays up until Pim answers or dismisses it
     updated: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
@@ -147,10 +148,19 @@ class Registry:
             session.state, session.note = ATTENTION, "PERMISSION"
         elif name == "need":
             session.state = ATTENTION
-            session.note = (event.get("message") or "NEEDS YOU")[:24]
+            session.note = session.flag = (event.get("message") or "NEEDS YOU")[:24]
         elif name == "dismiss":
+            session.flag = ""
             if session.state == ATTENTION:
                 session.state, session.note = IDLE, ""
+
+        # A raised flag outlives the session's own activity: `crab need` runs inside a tool
+        # call, and that call's PostToolUse (or the Stop after it) would otherwise wipe it at once.
+        # Only Pim clears it: a new prompt, a fresh start, or holding the tile.
+        if name in ("UserPromptSubmit", "SessionStart"):
+            session.flag = ""
+        elif session.flag and session.state != ATTENTION:
+            session.state, session.note = ATTENTION, session.flag
         session.updated = time.time()
         return (session.slot, session.state, session.note, session.name) != before
 
