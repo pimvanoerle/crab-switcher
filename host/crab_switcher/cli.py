@@ -5,6 +5,8 @@
     crab uninstall        remove them again
     crab daemon           run the bus (the hooks start it on demand)
     crab status           list sessions and their tiles
+    crab pair             pair with the display over Bluetooth (once per computer)
+    crab unpair           forget the paired display
     crab need [MESSAGE]   from inside a Claude session: flag it as needing you
     crab focus SLOT       bring a tile's terminal forward, as if tapped
     crab demo             show made-up sessions, to try the display
@@ -161,12 +163,91 @@ def cmd_status(args) -> int:
     except DaemonDown:
         print("daemon not running (it starts with the first Claude session)")
         return 1
-    print(f"display: {data['display'] or 'not connected'}")
+    battery = data.get("battery") or {}
+    extra = ""
+    if battery.get("percent") is not None:
+        extra = f", battery {battery['percent']}%" + (" charging" if battery.get("charging") else "")
+    host = data.get("host") or {}
+    print(f"display: {data['display'] or 'not connected'}{extra}")
+    if host:
+        print(f"this computer shows up as: {host.get('name')}")
     for s in data["sessions"]:
         note = f" ({s['note']})" if s["note"] else ""
         print(f"  [{s['slot']}] {s['name']:<24} {s['state']}{note}  {s['term_program']} {s['tty']}")
     if not data["sessions"]:
         print("  no sessions")
+    return 0
+
+
+def cmd_pair(args) -> int:
+    import asyncio
+
+    try:
+        from . import ble
+    except ImportError:
+        print("crab: Bluetooth needs bleak: pip install bleak", file=sys.stderr)
+        return 1
+    from . import config
+
+    async def run() -> int:
+        from bleak import BleakClient
+
+        print("Looking for the display (it advertises while it has room for another laptop)...")
+        found = await ble.scan()
+        if not found:
+            print("No crab-switcher found. Is it on, running the Bluetooth firmware, and nearby?")
+            return 1
+        if len(found) > 1 and not args.first:
+            for i, (_, name, rssi) in enumerate(found):
+                print(f"  [{i}] {name}  (signal {rssi} dBm)")
+            choice = input("Which one? [0] ").strip() or "0"
+            address, name, _ = found[int(choice)]
+        else:
+            address, name, _ = found[0]
+        print(f"Connecting to {name}.")
+        print("If macOS asks for a code, type the six digits shown on the display.")
+        reply = asyncio.get_running_loop().create_future()
+
+        def on_message(msg: dict) -> None:
+            if msg.get("id") == "pair" and not reply.done():
+                reply.set_result(msg)
+
+        lines = ble.LineBuffer(on_message)
+        async with BleakClient(address, timeout=20.0) as client:
+            await client.start_notify(ble.TX, lambda _h, data: lines.feed(bytes(data)))
+            # The first write needs an authenticated link: this is what starts pairing.
+            await ble.write_line(client, {"cmd": "hello", "host": config.host_id(), "name": config.host_name()})
+            await ble.write_line(client, {"cmd": "info", "id": "pair"})
+            try:
+                msg = await asyncio.wait_for(reply, timeout=90.0)
+            except asyncio.TimeoutError:
+                print("No answer from the display; pairing did not finish.")
+                return 1
+        config.set_paired_display(address, name)
+        version = (msg.get("data") or {}).get("version", "?")
+        print(f"Paired with {name} (firmware {version}). The daemon connects to it by itself from now on.")
+        print(f"This computer shows up on the display as {config.host_name()}; set CRAB_HOST_NAME to change it.")
+        return 0
+
+    try:
+        return asyncio.run(run())
+    except Exception as e:  # bleak errors: permission, pairing cancelled, out of range
+        print(f"crab: pairing failed: {e}", file=sys.stderr)
+        print("If macOS has an old pairing with the display, remove it under System Settings > Bluetooth "
+              "and try again.", file=sys.stderr)
+        return 1
+
+
+def cmd_unpair(args) -> int:
+    from . import config
+
+    paired = config.paired_display()
+    config.set_paired_display(None)
+    if paired:
+        print(f"Forgot {paired.get('name') or paired['address']}. To drop the bond on the Mac too, remove it "
+              "under System Settings > Bluetooth.")
+    else:
+        print("No display was paired.")
     return 0
 
 
@@ -277,6 +358,10 @@ def main(argv=None) -> int:
     d.add_argument("-v", "--verbose", action="store_true")
     d.set_defaults(fn=cmd_daemon)
     sub.add_parser("status", help="list sessions").set_defaults(fn=cmd_status)
+    pair = sub.add_parser("pair", help="pair with the display over Bluetooth")
+    pair.add_argument("--first", action="store_true", help="take the strongest signal without asking")
+    pair.set_defaults(fn=cmd_pair)
+    sub.add_parser("unpair", help="forget the paired display").set_defaults(fn=cmd_unpair)
     f = sub.add_parser("focus", help="bring a tile's terminal forward")
     f.add_argument("slot", type=int)
     f.set_defaults(fn=cmd_focus)

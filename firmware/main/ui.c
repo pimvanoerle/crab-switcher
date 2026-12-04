@@ -5,6 +5,9 @@
  *
  * AMOLED panels burn in, so the view shifts by a few pixels every minute and
  * dims itself when nothing needs attention.
+ *
+ * Over the tiles: cards (which laptop is on screen, a pairing code), amber
+ * gutters when another laptop needs you, and a battery badge when it runs low.
  */
 #include "ui.h"
 
@@ -32,6 +35,7 @@
 #define HOLD_US (800LL * 1000)
 #define FLASH_US (400LL * 1000)
 #define SLEEPY_AFTER_US (15LL * 60 * 1000 * 1000)
+#define NO_HOST_OFF_US (10LL * 60 * 1000 * 1000) /* on battery, with no host around */
 
 #define RGB(r, g, b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
 #define BLACK 0
@@ -52,6 +56,19 @@
 #define ALERT_EDGE RGB(255, 190, 40)
 #define WORK_TEXT RGB(110, 190, 255)
 #define IDLE_TEXT RGB(90, 210, 120)
+#define ELSEWHERE RGB(220, 130, 0)
+#define BATTERY_RED RGB(255, 70, 50)
+
+typedef struct {
+    char title[UI_TEXT_LEN];
+    char big[UI_TEXT_LEN];
+    char footer[UI_TEXT_LEN];
+    bool has_big;
+    int64_t until_us; /* 0: no card, -1: until cleared */
+    unsigned seq;     /* changes with every new card */
+} card_t;
+
+typedef enum { SCREEN_ON, SCREEN_OFF_BY_HAND, SCREEN_OFF_IDLE } screen_t;
 
 static SemaphoreHandle_t s_lock;
 static tile_t s_tiles[UI_MAX_TILES];
@@ -65,6 +82,12 @@ static int s_tile_px; /* edge of the tile s_buf currently holds */
 static ui_gesture_cb s_on_gesture;
 static ui_touch_debug_cb s_on_touch;
 static QueueHandle_t s_gestures;
+static card_t s_card;
+static bool s_elsewhere;
+static int s_battery = -1;
+static bool s_on_battery;
+static screen_t s_screen = SCREEN_ON;
+static int64_t s_woke_us; /* last time a person woke the screen */
 
 typedef struct {
     ui_gesture_t gesture;
@@ -179,15 +202,34 @@ static bool working_snip(unsigned frame)
     return frame % WORK_PERIOD == 0;
 }
 
-static void render_tile(const tile_t *t, int px, unsigned frame, bool flash, int shift)
+/* A small battery, outline and fill in red, `w` x `h` with its nub on the right. */
+static void battery_icon(int x, int y, int percent)
+{
+    const int w = 26, h = 14;
+    frame_rect(x, y, w, h, 2, BATTERY_RED);
+    fill(x + w, y + 4, 3, h - 8, BATTERY_RED);
+    int inner = (w - 6) * (percent < 0 ? 0 : (percent > 100 ? 100 : percent)) / 100;
+    fill(x + 3, y + 3, inner < 2 ? 2 : inner, h - 6, BATTERY_RED);
+}
+
+#define BADGE_W 34 /* room the badge takes in the top-right corner of a tile */
+
+static void render_tile(const tile_t *t, int px, unsigned frame, bool flash, int shift, bool elsewhere, int battery)
 {
     s_tile_px = px;
     memset(s_buf, 0, (size_t)px * px * sizeof(uint16_t));
+    const int m = 6;
+    if (elsewhere) {
+        /* The gutters between tiles light up: another laptop needs you. */
+        frame_rect(0, 0, px, px, m, ELSEWHERE);
+    }
     if (t->state == TILE_EMPTY) {
+        if (battery >= 0) {
+            battery_icon(px - m - 4 - BADGE_W + 2, m + 6, battery);
+        }
         return;
     }
 
-    const int m = 6;
     const int s = px >= 240 ? 8 : 5;
     const int text_s = 2, text_h = 7 * text_s;
     bool alert = t->state == TILE_ATTENTION;
@@ -224,7 +266,13 @@ static void render_tile(const tile_t *t, int px, unsigned frame, bool flash, int
         note = alert ? "NEEDS YOU" : (t->state == TILE_WORKING ? "WORKING" : "DONE");
     }
     int inner = px - 2 * m - 8;
-    text_centred(px / 2 + shift, top_y, inner, text_s, note, note_colour);
+    if (battery >= 0) {
+        /* Keep the note clear of the badge. */
+        battery_icon(px - m - 4 - BADGE_W + 2, m + 6, battery);
+        text_centred((px - BADGE_W) / 2 + shift, top_y, inner - BADGE_W, text_s, note, note_colour);
+    } else {
+        text_centred(px / 2 + shift, top_y, inner, text_s, note, note_colour);
+    }
     text_centred(px / 2 + shift, px - m - 8 - text_h + shift, inner, text_s, t->name, alert ? WHITE : GREY);
 }
 
@@ -236,6 +284,25 @@ static void draw_black_screen(void)
         for (int x = 0; x < BOARD_LCD_W; x += MAX_TILE_PX) {
             board_draw(x, y, MAX_TILE_PX, MAX_TILE_PX, s_buf);
         }
+    }
+}
+
+/* A MAX_TILE_PX card for the middle of the screen. */
+static void render_card(const card_t *c, int battery)
+{
+    s_tile_px = MAX_TILE_PX;
+    const int px = MAX_TILE_PX, m = 6, text_h = 14;
+    memset(s_buf, 0, (size_t)px * px * sizeof(uint16_t));
+    fill(m, m, px - 2 * m, px - 2 * m, BG_IDLE);
+    text_centred(px / 2, m + 14, px - 2 * m - 8 - (battery >= 0 ? BADGE_W * 2 : 0), 2, c->title, WHITE);
+    if (c->has_big) {
+        text_centred(px / 2, (px - 7 * 5) / 2, px - 2 * m - 8, 5, c->big, WHITE);
+    } else {
+        draw_crab(CRAB_REST, AGENT_CLAUDE, (px - CRAB_W * 8) / 2, m + 14 + text_h + 14, 8);
+    }
+    text_centred(px / 2, px - m - 14 - text_h, px - 2 * m - 8, 2, c->footer, GREY);
+    if (battery >= 0) {
+        battery_icon(px - m - 4 - BADGE_W + 2, m + 6, battery);
     }
 }
 
@@ -287,12 +354,12 @@ static int grid_for(const tile_t *tiles)
     return 2;
 }
 
-static uint8_t brightness_for(const tile_t *tiles, bool host, int64_t now)
+static uint8_t brightness_for(const tile_t *tiles, bool host, bool elsewhere, int64_t now)
 {
     if (!host) {
         return 30;
     }
-    bool working = false, alert = false;
+    bool working = false, alert = elsewhere;
     for (int i = 0; i < UI_MAX_TILES; i++) {
         working |= tiles[i].state == TILE_WORKING;
         alert |= tiles[i].state == TILE_ATTENTION;
@@ -308,14 +375,25 @@ static uint8_t brightness_for(const tile_t *tiles, bool host, int64_t now)
     return now - s_quiet_since_us > SLEEPY_AFTER_US ? 40 : 100;
 }
 
+static void set_brightness(int *current, int level)
+{
+    if (level != *current) {
+        *current = level;
+        board_set_brightness((uint8_t)level);
+    }
+}
+
 static void ui_task(void *arg)
 {
     (void)arg;
     unsigned frame = 0;
-    int grid = 0;          /* 0: not showing tiles (no-host screen or boot) */
+    int grid = 0;          /* 0: not showing tiles (no-host screen, a card, or off) */
     int shift = -1;
     int64_t last_tick = 0;
     int brightness = -1;
+    unsigned card_seq = 0;  /* the card on screen, 0 for none */
+    bool elsewhere_shown = false;
+    int battery_shown = -1;
     tile_t snap[UI_MAX_TILES];
     bool dirty[UI_MAX_TILES];
 
@@ -326,8 +404,8 @@ static void ui_task(void *arg)
         TickType_t wait = pdMS_TO_TICKS(TICK_MS) / 3;
         while (xQueueReceive(s_gestures, &e, wait) == pdTRUE) {
             wait = 0;
-            if (grid == 0) {
-                continue;
+            if (ui_wake() || grid == 0) {
+                continue; /* a touch on a dark screen only wakes it */
             }
             int px = BOARD_LCD_W / grid;
             int slot = (e.y / px) * grid + e.x / px;
@@ -358,27 +436,67 @@ static void ui_task(void *arg)
         int64_t flash_until[UI_MAX_TILES];
         memcpy(flash_until, s_flash_until, sizeof(flash_until));
         uint8_t cap = s_max_brightness;
+        if (s_card.until_us > 0 && now >= s_card.until_us) {
+            s_card.until_us = 0;
+        }
+        card_t card = s_card;
+        bool elsewhere = s_elsewhere;
+        int battery = s_battery;
+        /* On battery with nobody to show: go dark until a host or a finger turns up. */
+        int64_t host_gone_us = now - (s_last_host_us > s_woke_us ? s_last_host_us : s_woke_us);
+        if (s_screen == SCREEN_ON && s_on_battery && !host && card.until_us == 0 && host_gone_us > NO_HOST_OFF_US) {
+            s_screen = SCREEN_OFF_IDLE;
+        } else if (s_screen == SCREEN_OFF_IDLE && host) {
+            s_screen = SCREEN_ON;
+        }
+        screen_t screen = s_screen;
         xSemaphoreGive(s_lock);
 
-        int b = brightness_for(snap, host, now);
-        b = b > cap ? cap : b;
-        if (b != brightness) {
-            brightness = b;
-            board_set_brightness((uint8_t)b);
+        if (screen != SCREEN_ON) {
+            if (grid != 0 || card_seq != 0 || brightness != 0) {
+                set_brightness(&brightness, 0);
+                draw_black_screen(); /* AMOLED black is off: nothing lit, nothing burnt in */
+                grid = 0;
+                card_seq = 0;
+                shift = 99; /* forces a full repaint when it comes back on */
+            }
+            continue;
         }
+
+        int b = card.until_us != 0 ? 200 : brightness_for(snap, host, elsewhere, now);
+        set_brightness(&brightness, b > cap ? cap : b);
 
         int new_shift = (int)((now / (60LL * 1000 * 1000)) % 5) - 2; /* -2..2 px, once a minute */
         bool shifted = new_shift != shift;
         shift = new_shift;
+        bool decor_changed = elsewhere != elsewhere_shown || battery != battery_shown;
+        elsewhere_shown = elsewhere;
+        battery_shown = battery;
+
+        if (card.until_us != 0) {
+            if (card_seq != card.seq || decor_changed) {
+                card_seq = card.seq;
+                grid = 0;
+                draw_black_screen();
+                render_card(&card, battery);
+                board_draw(120, 120, MAX_TILE_PX, MAX_TILE_PX, s_buf);
+            }
+            continue;
+        }
+        if (card_seq != 0) {
+            card_seq = 0;
+            grid = 0; /* card gone: repaint whatever is underneath */
+            shifted = true;
+        }
 
         if (!host) {
-            if (grid != 0 || shifted) {
+            if (grid != 0 || shifted || decor_changed) {
                 grid = 0;
                 draw_black_screen();
                 tile_t t = {.state = TILE_IDLE};
                 strcpy(t.note, s_last_host_us < 0 ? "HELLO" : "NO HOST");
                 strcpy(t.name, "CRAB-SWITCHER");
-                render_tile(&t, MAX_TILE_PX, 0, false, 0);
+                render_tile(&t, MAX_TILE_PX, 0, false, 0, false, battery);
                 int off = 120 + shift * 20; /* wander further: this screen can sit for hours */
                 board_draw(off & ~1, off & ~1, MAX_TILE_PX, MAX_TILE_PX, s_buf);
             }
@@ -386,7 +504,7 @@ static void ui_task(void *arg)
         }
 
         int g = grid_for(snap);
-        bool full = g != grid || shifted;
+        bool full = g != grid || shifted || decor_changed;
         if (g != grid) {
             draw_black_screen();
             grid = g;
@@ -408,7 +526,8 @@ static void ui_task(void *arg)
                 }
                 xSemaphoreGive(s_lock);
             }
-            render_tile(&snap[i], px, frame, flash, shift);
+            bool badge = battery >= 0 && i == grid - 1; /* top-right tile */
+            render_tile(&snap[i], px, frame, flash, shift, elsewhere, badge ? battery : -1);
             board_draw((i % grid) * px, (i / grid) * px, px, px, s_buf);
         }
     }
@@ -465,4 +584,96 @@ void ui_set_max_brightness(uint8_t level)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_max_brightness = level;
     xSemaphoreGive(s_lock);
+}
+
+static void copy_field(char *dst, const char *src)
+{
+    dst[0] = '\0';
+    if (src) {
+        strncpy(dst, src, UI_TEXT_LEN - 1);
+        dst[UI_TEXT_LEN - 1] = '\0';
+    }
+}
+
+void ui_show_card(const char *title, const char *big, const char *footer, int ms)
+{
+    if (!s_lock) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    copy_field(s_card.title, title);
+    copy_field(s_card.big, big);
+    copy_field(s_card.footer, footer);
+    s_card.has_big = big != NULL;
+    s_card.until_us = ms < 0 ? -1 : esp_timer_get_time() + ms * 1000LL;
+    if (++s_card.seq == 0) {
+        s_card.seq = 1;
+    }
+    s_screen = SCREEN_ON;
+    s_woke_us = esp_timer_get_time();
+    xSemaphoreGive(s_lock);
+}
+
+void ui_clear_card(void)
+{
+    if (!s_lock) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_card.until_us = 0;
+    xSemaphoreGive(s_lock);
+}
+
+void ui_set_elsewhere(bool alert)
+{
+    if (!s_lock) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_elsewhere = alert;
+    xSemaphoreGive(s_lock);
+}
+
+void ui_set_battery(int percent)
+{
+    if (!s_lock) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_battery = percent;
+    xSemaphoreGive(s_lock);
+}
+
+void ui_set_on_battery(bool on_battery)
+{
+    if (!s_lock) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_on_battery = on_battery;
+    xSemaphoreGive(s_lock);
+}
+
+void ui_toggle_screen(void)
+{
+    if (!s_lock) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_screen = s_screen == SCREEN_ON ? SCREEN_OFF_BY_HAND : SCREEN_ON;
+    s_woke_us = esp_timer_get_time();
+    xSemaphoreGive(s_lock);
+}
+
+bool ui_wake(void)
+{
+    if (!s_lock) {
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool was_off = s_screen != SCREEN_ON;
+    s_screen = SCREEN_ON;
+    s_woke_us = esp_timer_get_time();
+    xSemaphoreGive(s_lock);
+    return was_off;
 }

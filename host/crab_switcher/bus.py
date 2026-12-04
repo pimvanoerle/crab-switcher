@@ -1,7 +1,7 @@
 """The crab daemon: a tiny local message bus between Claude sessions and the display.
 
-    Claude hooks / `crab need`  --HTTP-->  daemon  --USB serial-->  display
-    display tap                 --serial-> daemon  --AppleScript--> terminal tab
+    Claude hooks / `crab need`  --HTTP-->  daemon  --USB serial or Bluetooth-->  display
+    display tap                 --link---> daemon  --AppleScript--> terminal tab
 
 It listens on 127.0.0.1 only. Endpoints:
     POST /event      a hook payload (JSON), plus tty/pid/term fields added by `crab hook`
@@ -17,7 +17,7 @@ import threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import focus
+from . import config, focus
 from .device import Device
 from .procs import find_agent
 from .state import Registry
@@ -45,7 +45,9 @@ class Daemon:
     def __init__(self, serial_port: str | None = None):
         self.registry = Registry()
         self.lock = threading.Lock()
-        self.device = Device(self._on_device_event, self.push, serial_port)
+        self.device = Device(self._on_device_event, self._on_connect, serial_port)
+        self.host = {"host": config.host_id(), "name": config.host_name()}
+        self.battery: dict | None = None
         self._stop = threading.Event()
 
     # -- state --
@@ -81,7 +83,13 @@ class Daemon:
     def push(self) -> None:
         with self.lock:
             tiles = self.registry.tiles()
-        self.device.send({"cmd": "tiles", "tiles": tiles})
+        # Who we are rides along: the display may be shared with other laptops.
+        self.device.send({"cmd": "tiles", **self.host, "tiles": tiles})
+
+    def _on_connect(self) -> None:
+        self.device.send({"cmd": "hello", **self.host})
+        self.device.send({"cmd": "info", "id": "info"})
+        self.push()
 
     def sessions(self) -> list[dict]:
         with self.lock:
@@ -108,8 +116,16 @@ class Daemon:
                 sid = session.session_id if session else None
             if sid:
                 self.handle_event({"event": "dismiss", "session_id": sid})
+        elif ev == "battery":
+            self.battery = {k: msg.get(k) for k in ("percent", "charging", "usb")}
         elif ev == "touch":
             log.debug("touch %s", msg)
+        elif msg.get("id") == "info" and msg.get("data"):
+            data = msg["data"]
+            log.info("display: firmware %s, %s link, %s laptop(s)", data.get("version"), data.get("link"),
+                     data.get("hosts"))
+            if data.get("battery"):
+                self.battery = {k: data["battery"].get(k) for k in ("percent", "charging", "usb")}
 
     # -- main loop --
 
@@ -150,7 +166,8 @@ def _handler(daemon: Daemon):
 
         def do_GET(self):
             if self.path == "/sessions":
-                self._reply(200, {"display": daemon.device.port, "sessions": daemon.sessions()})
+                self._reply(200, {"display": daemon.device.port, "battery": daemon.battery,
+                                  "host": daemon.host, "sessions": daemon.sessions()})
             else:
                 self._reply(404, {"error": "not found"})
 

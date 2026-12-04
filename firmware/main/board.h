@@ -21,4 +21,18 @@ bool board_has_touch(void);
 /* True while a finger is down; x/y in screen coordinates, raw_* as reported (may be NULL). */
 bool board_touch_read(int *x, int *y, int *raw_x, int *raw_y);
 
-bool board_boot_pressed(void);
+typedef enum { BOARD_KEY_BOOT, BOARD_KEY_IO10, BOARD_KEY_PWR } board_key_t;
+
+/* BOOT and IO10: true while held. PWR: true once per short press (the PMIC debounces it;
+ * a long press is the PMIC's own power-off). */
+bool board_key_down(board_key_t key);
+
+typedef struct {
+    bool present;   /* a battery is connected */
+    bool charging;
+    bool usb;       /* USB power is in */
+    int percent;    /* 0-100, -1 when unknown */
+    int millivolts;
+} board_battery_t;
+
+bool board_battery(board_battery_t *out);
