@@ -50,3 +50,51 @@ def test_device_prefers_usb_then_bluetooth():
     assert connects == [1]
     d.send({"cmd": "ping"})
     assert d.ble.sent
+
+
+import asyncio
+
+import pytest
+
+from crab_switcher import ble
+
+
+class FakeClient:
+    mtu_size = 185
+
+    def __init__(self):
+        self.written = []
+
+    async def write_gatt_char(self, uuid, data, response=True):
+        self.written.append(bytes(data))
+
+
+def run_pump(monkeypatch, heard_at, clock_jump=0.0, **consts):
+    for k, v in consts.items():
+        monkeypatch.setattr(ble, k, v)
+    link = ble.BleLink(lambda m: None, lambda: None, lambda: None)
+    client = FakeClient()
+
+    async def go():
+        link._loop = asyncio.get_running_loop()
+        link._queue = asyncio.Queue(maxsize=16)
+        if clock_jump:
+            real = ble.time.time
+            start = real()
+            monkeypatch.setattr(ble.time, "time", lambda: real() + (clock_jump if real() - start > 0.5 else 0))
+        await link._pump(client, asyncio.Event(), [heard_at])
+
+    with pytest.raises(ble.LinkLost) as err:
+        asyncio.run(asyncio.wait_for(go(), 10))
+    return str(err.value), client.written
+
+
+def test_pump_pings_and_gives_up_on_a_silent_display(monkeypatch):
+    msg, written = run_pump(monkeypatch, heard_at=ble.time.monotonic(), HEARTBEAT_S=0.0, SILENT_S=1.5)
+    assert "no reply" in msg
+    assert any(b'"cmd":"ping"' in w for w in written)
+
+
+def test_pump_reconnects_after_the_computer_slept(monkeypatch):
+    msg, _ = run_pump(monkeypatch, heard_at=1e12, clock_jump=3600.0)  # the display is chatty; only the clock jumps
+    assert "asleep" in msg
