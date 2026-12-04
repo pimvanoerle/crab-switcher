@@ -131,11 +131,15 @@ void hosts_init(void)
     s_lock = xSemaphoreCreateMutex();
 }
 
-void hosts_seen(int link)
+void hosts_seen(int link, bool create)
 {
     int64_t now = esp_timer_get_time();
     xSemaphoreTake(s_lock, portMAX_DELAY);
     int i = by_link(link);
+    if (i < 0 && !create) {
+        xSemaphoreGive(s_lock);
+        return;
+    }
     if (i < 0) {
         for (int k = 0; k < LINK_COUNT && i < 0; k++) {
             if (!s_hosts[k].used) {
