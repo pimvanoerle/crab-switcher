@@ -47,7 +47,7 @@
 #include "hosts.h"
 #include "ui.h"
 
-#define FW_VERSION "0.2.0"
+#define FW_VERSION "0.2.1"
 #define LINE_MAX_LEN 2048
 #define LOW_BATTERY 15   /* badge at or below this percentage... */
 #define BATTERY_OK 20    /* ...until it is back above this, or charging */
