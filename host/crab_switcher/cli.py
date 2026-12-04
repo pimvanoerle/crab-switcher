@@ -1,6 +1,7 @@
 """crab: command line for crab-switcher.
 
-    crab install          add the Claude Code hooks to ~/.claude/settings.json
+    crab install          add the hooks to ~/.claude/settings.json (Claude Code, and Devin CLI which
+                          reads it too) and ~/.codex/hooks.json (Codex)
     crab uninstall        remove them again
     crab daemon           run the bus (the hooks start it on demand)
     crab status           list sessions and their tiles
@@ -23,8 +24,16 @@ from pathlib import Path
 
 LOG_FILE = Path.home() / "Library/Logs/crab-switcher.log"
 SETTINGS = Path.home() / ".claude/settings.json"
-HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop", "PreCompact", "SessionEnd"]
+# PermissionRequest is for Devin, which reads this file but never sends Notification. Claude sends
+# both for a permission prompt; they set the same tile, and a silent PermissionRequest hook leaves
+# the prompt to the user.
+HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "PermissionRequest",
+               "Stop", "PreCompact", "SessionEnd"]
 HOOK_MARK = "crab hook"
+CODEX_DIR = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+CODEX_HOOKS = CODEX_DIR / "hooks.json"
+# Codex has PermissionRequest where Claude has Notification; it has no PreCompact worth showing.
+CODEX_EVENTS = ["SessionStart", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "Stop", "SessionEnd"]
 
 
 DEFAULT_PORT = 7461
@@ -93,6 +102,8 @@ def _terminal_info() -> dict:
         "term_program": os.environ.get("TERM_PROGRAM", ""),
         "term_session": os.environ.get("ITERM_SESSION_ID") or os.environ.get("TERM_SESSION_ID", ""),
         "name": os.environ.get("CRAB_NAME", ""),
+        # Devin exports this to its hooks; trust it over the process walk, which can hit an outer agent.
+        "agent_hint": "devin" if os.environ.get("DEVIN_PROJECT_DIR") else "",
     }
 
 
@@ -104,8 +115,11 @@ def cmd_hook(args) -> int:
         event = json.load(sys.stdin)
         event = {k: event[k] for k in ("session_id", "hook_event_name", "cwd", "message",
                                        "notification_type", "source", "reason") if k in event}
+        event.setdefault("cwd", os.environ.get("DEVIN_PROJECT_DIR") or os.getcwd())  # Devin sends no cwd
         event.update({k: v for k, v in _terminal_info().items() if v})
         _post_event(event)
+        if event.get("hook_event_name") == "Stop":
+            print("{}")  # Codex insists on JSON from Stop hooks; Claude and Devin ignore an empty object
     except Exception as e:  # noqa: BLE001
         try:
             with open(LOG_FILE, "a") as log:
@@ -249,14 +263,16 @@ def cmd_focus(args) -> int:
 def cmd_demo(args) -> int:
     demo = [("crab-switcher", "UserPromptSubmit", {}), ("matter-debugger", "Notification",
             {"notification_type": "permission_prompt"}), ("ipinch-brain", "Stop", {}),
-            ("echoshow", "UserPromptSubmit", {})]
+            ("echoshow", "UserPromptSubmit", {}),
+            ("codex-spike", "UserPromptSubmit", {"agent": "codex"}),
+            ("devin-spike", "PermissionRequest", {"agent": "devin"})]
     if args.clear:
         for i in range(len(demo)):
             _post_event({"session_id": f"demo-{i}", "hook_event_name": "SessionEnd"}, autostart=False)
         return 0
     for i, (name, ev, extra) in enumerate(demo):
         _post_event({"session_id": f"demo-{i}", "hook_event_name": ev, "name": name, **extra})
-    print("Showing 4 demo crabs. Clear them with: crab demo --clear")
+    print(f"Showing {len(demo)} demo crabs. Clear them with: crab demo --clear")
     return 0
 
 
@@ -269,43 +285,60 @@ def _hook_command() -> str:
     return f"{exe} hook"
 
 
-def cmd_install(args) -> int:
-    settings = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
-    if SETTINGS.exists():
-        import shutil
+def _add_hooks(path: Path, events: list[str], command: str, wrapped: bool) -> None:
+    """Add our hook to `events` in a Claude-style hooks file. `wrapped`: hooks sit under a "hooks" key."""
+    import shutil
 
-        shutil.copy(SETTINGS, SETTINGS.with_suffix(".json.crab-backup"))
-    hooks = settings.setdefault("hooks", {})
-    command = _hook_command()
-    for event in HOOK_EVENTS:
+    data = json.loads(path.read_text()) if path.exists() else {}
+    if path.exists():
+        shutil.copy(path, path.with_suffix(path.suffix + ".crab-backup"))
+    hooks = data.setdefault("hooks", {}) if wrapped else data
+    for event in events:
         groups = [g for g in hooks.get(event, [])
                   if not any(HOOK_MARK in h.get("command", "") for h in g.get("hooks", []))]
         entry = {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
-        if event == "PostToolUse":
+        if event in ("PostToolUse", "PermissionRequest"):
             entry["matcher"] = "*"
         groups.append(entry)
         hooks[event] = groups
-    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS.write_text(json.dumps(settings, indent=2) + "\n")
-    print(f"Added crab-switcher hooks for {', '.join(HOOK_EVENTS)} to {SETTINGS}")
-    print("New Claude sessions get a tile; running ones pick one up at their next prompt.")
-    return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n")
 
 
-def cmd_uninstall(args) -> int:
-    if not SETTINGS.exists():
-        return 0
-    settings = json.loads(SETTINGS.read_text())
-    hooks = settings.get("hooks", {})
+def _remove_hooks(path: Path, wrapped: bool) -> bool:
+    if not path.exists():
+        return False
+    data = json.loads(path.read_text())
+    hooks = data.get("hooks", {}) if wrapped else data
     for event in list(hooks):
         hooks[event] = [g for g in hooks[event]
                         if not any(HOOK_MARK in h.get("command", "") for h in g.get("hooks", []))]
         if not hooks[event]:
             del hooks[event]
-    if not hooks:
-        settings.pop("hooks", None)
-    SETTINGS.write_text(json.dumps(settings, indent=2) + "\n")
-    print(f"Removed crab-switcher hooks from {SETTINGS}")
+    if wrapped and not hooks:
+        data.pop("hooks", None)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    return True
+
+
+def cmd_install(args) -> int:
+    command = _hook_command()
+    _add_hooks(SETTINGS, HOOK_EVENTS, command, wrapped=True)
+    print(f"Added crab-switcher hooks for {', '.join(HOOK_EVENTS)} to {SETTINGS}")
+    print("New Claude sessions get a tile; running ones pick one up at their next prompt.")
+    print("Devin CLI reads that same file by default, so its sessions show up too (as green crabs).")
+    if CODEX_DIR.exists() or args.codex:
+        _add_hooks(CODEX_HOOKS, CODEX_EVENTS, command, wrapped=True)
+        print(f"Added the same hooks for Codex to {CODEX_HOOKS}.")
+        print("Codex skips new hooks until you trust them: run /hooks inside Codex once.")
+    return 0
+
+
+def cmd_uninstall(args) -> int:
+    if _remove_hooks(SETTINGS, wrapped=True):
+        print(f"Removed crab-switcher hooks from {SETTINGS}")
+    if _remove_hooks(CODEX_HOOKS, wrapped=True):
+        print(f"Removed crab-switcher hooks from {CODEX_HOOKS}")
     return 0
 
 
@@ -335,7 +368,9 @@ def main(argv=None) -> int:
     demo = sub.add_parser("demo", help="show made-up sessions")
     demo.add_argument("--clear", action="store_true")
     demo.set_defaults(fn=cmd_demo)
-    sub.add_parser("install", help="add hooks to ~/.claude/settings.json").set_defaults(fn=cmd_install)
+    inst = sub.add_parser("install", help="add hooks to ~/.claude/settings.json (and ~/.codex/hooks.json)")
+    inst.add_argument("--codex", action="store_true", help="also set up Codex even if ~/.codex does not exist yet")
+    inst.set_defaults(fn=cmd_install)
     sub.add_parser("uninstall", help="remove the hooks").set_defaults(fn=cmd_uninstall)
     args = p.parse_args(argv)
     return args.fn(args)

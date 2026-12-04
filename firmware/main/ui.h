@@ -13,8 +13,16 @@ typedef enum {
     TILE_ATTENTION, /* asking for permission or input: needs you */
 } tile_state_t;
 
+/* Which coding agent the session runs: picks the crab's shell colour and headgear. */
+typedef enum {
+    AGENT_CLAUDE = 0, /* coral, bare-headed */
+    AGENT_CODEX,      /* periwinkle, wears a `>_` prompt */
+    AGENT_DEVIN,      /* green, wears a yellow hard hat */
+} tile_agent_t;
+
 typedef struct {
     tile_state_t state;
+    tile_agent_t agent;
     char name[UI_TEXT_LEN]; /* bottom line, usually the project folder */
     char note[UI_TEXT_LEN]; /* top line; empty means a default per state */
 } tile_t;

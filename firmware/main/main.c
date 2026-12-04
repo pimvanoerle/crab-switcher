@@ -6,8 +6,9 @@
  * (laptop), and the screen shows one host at a time.
  * Host -> device:
  *   {"cmd":"hello","host":"<stable id>","name":"WORK MBP"}   who this host is
- *   {"cmd":"tiles","tiles":[{"slot":0,"state":"working","name":"my-repo","note":""}, ...]}
+ *   {"cmd":"tiles","tiles":[{"slot":0,"state":"working","name":"my-repo","note":"","agent":"claude"}, ...]}
  *       state: "working" | "idle" | "attention". Slots not listed are empty.
+ *       agent: "claude" (default) | "codex" | "devin".
  *       The host resends this every few seconds; it doubles as a heartbeat.
  *       It may carry "host" and "name" too, as in hello.
  *   {"cmd":"brightness","level":0-255}   upper limit for automatic brightness
@@ -152,6 +153,17 @@ static tile_state_t parse_state(const char *s)
     return TILE_EMPTY;
 }
 
+static tile_agent_t parse_agent(const char *s)
+{
+    if (s && strcmp(s, "codex") == 0) {
+        return AGENT_CODEX;
+    }
+    if (s && strcmp(s, "devin") == 0) {
+        return AGENT_DEVIN;
+    }
+    return AGENT_CLAUDE; /* also for hosts that predate the field */
+}
+
 static void copy_text(char *dst, const cJSON *src)
 {
     if (cJSON_IsString(src)) {
@@ -182,6 +194,7 @@ static const char *cmd_tiles(int link, const cJSON *req)
         }
         tile_t *dst = &tiles[slot->valueint];
         dst->state = parse_state(cJSON_GetStringValue(cJSON_GetObjectItem(t, "state")));
+        dst->agent = parse_agent(cJSON_GetStringValue(cJSON_GetObjectItem(t, "agent")));
         copy_text(dst->name, cJSON_GetObjectItem(t, "name"));
         copy_text(dst->note, cJSON_GetObjectItem(t, "note"));
     }

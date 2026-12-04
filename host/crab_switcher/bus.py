@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config, focus
 from .device import Device
-from .procs import find_claude
+from .procs import find_agent
 from .state import Registry
 
 log = logging.getLogger(__name__)
@@ -66,6 +66,7 @@ class Daemon:
     def _resolve_process(self, event: dict) -> None:
         """Hooks send only their parent pid; find the claude process and tty once per session."""
         ppid = int(event.pop("ppid", 0) or 0)
+        hint = event.pop("agent_hint", "")
         if not ppid or event.get("pid"):
             return
         with self.lock:
@@ -73,7 +74,9 @@ class Daemon:
             if known and known.pid:
                 return
         # The hook is still waiting for our reply, so its process chain is intact.
-        event["pid"], tty = find_claude(ppid)
+        event["pid"], tty, event["agent"] = find_agent(ppid, event.get("cwd", ""))
+        if hint:
+            event["agent"] = hint
         if tty:
             event["tty"] = tty
 

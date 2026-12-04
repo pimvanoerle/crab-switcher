@@ -137,11 +137,21 @@ and keeps Bluetooth as a fallback.
   erasing the board's flash, remove the display under System Settings ›
   Bluetooth and run `crab pair` again.
 
+To upgrade, reinstall, restart the daemon (it keeps running the old code and holds the
+serial port) and reflash if the firmware changed:
+
+```sh
+~/.crab-switcher/bin/pip install --upgrade --force-reinstall "git+https://github.com/pimvanoerle/crab-switcher#subdirectory=host"
+pkill -f "crab daemon"      # the next hook starts the new one
+```
+
+If you change `firmware/sdkconfig.defaults`, delete `firmware/sdkconfig` before building.
+
 That is all: the first hook starts the daemon. Check on it with:
 
 ```sh
 crab status                  # link in use, battery, sessions, their tiles and terminals
-crab demo                    # four made-up crabs, to try the screen; crab demo --clear
+crab demo                    # six made-up crabs, to try the screen; crab demo --clear
 crab daemon -v               # run the bus in the foreground, with a log
 ```
 
@@ -149,6 +159,24 @@ The daemon logs to `~/Library/Logs/crab-switcher.log` when the hooks start it.
 The first tap asks macOS for permission to let Python control Terminal.
 
 Remove the hooks with `crab uninstall`.
+
+### Other coding agents
+
+The crab tells the agents apart by the process the hook runs under:
+
+| Agent | Crab | How it gets hooked |
+|-------|------|--------------------|
+| Claude Code | coral, bare-headed | `~/.claude/settings.json` |
+| Devin CLI | green, yellow hard hat | reads `~/.claude/settings.json` too (its `read_config_from.claude` default), so nothing extra to install |
+| Codex | periwinkle, floating `>_` | `crab install` also writes `~/.codex/hooks.json` when `~/.codex` exists (or with `--codex`); run `/hooks` in Codex once to trust them |
+
+Codex and Devin have `PermissionRequest` instead of Claude's `Notification`, so
+`crab install` hooks that too and a permission prompt still flashes the tile
+(Devin users who installed before 0.1.2: run `crab install` again to get it). Devin sends no working directory, so
+the tile is named after `$DEVIN_PROJECT_DIR` (or the hook's own directory). If you
+set `read_config_from.claude` to `false` for Devin, add the hooks to its own
+`~/.config/devin/config.json` instead. The firmware needs reflashing to learn the
+new colours; an old display just shows every crab in coral.
 
 ## Protocol
 

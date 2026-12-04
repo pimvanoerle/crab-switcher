@@ -3,7 +3,7 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # Keep the serial line clean for JSON; logs are warnings and up only.
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 # NimBLE + the display need more than the default 1 MB app partition.
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 

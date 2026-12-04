@@ -43,6 +43,11 @@
 #define GREY RGB(140, 140, 150)
 #define SHELL RGB(217, 119, 87)
 #define SHELL_DARK RGB(160, 75, 50)
+#define SHELL_CODEX RGB(120, 130, 240)
+#define SHELL_CODEX_DARK RGB(70, 76, 165)
+#define SHELL_DEVIN RGB(52, 178, 116)
+#define SHELL_DEVIN_DARK RGB(30, 115, 74)
+#define HAT_YELLOW RGB(255, 205, 40)
 #define PUPIL RGB(20, 20, 20)
 #define BG_IDLE RGB(26, 28, 34)
 #define BG_WORK RGB(16, 38, 70)
@@ -150,20 +155,39 @@ static void text_centred(int cx, int y, int max_w, int s, const char *text, uint
     }
 }
 
-static void sprite(const char *const *rows, int x, int y, int s)
+static void sprite(const char *const *rows, int n_rows, int x, int y, int s, uint16_t shell, uint16_t shell_dark)
 {
-    for (int r = 0; r < CRAB_H; r++) {
+    for (int r = 0; r < n_rows; r++) {
         for (int c = 0; c < CRAB_W; c++) {
             uint16_t colour;
             switch (rows[r][c]) {
-            case 'o': colour = SHELL; break;
-            case 'd': colour = SHELL_DARK; break;
+            case 'o': colour = shell; break;
+            case 'd': colour = shell_dark; break;
             case 'w': colour = WHITE; break;
             case 'k': colour = PUPIL; break;
+            case 'y': colour = HAT_YELLOW; break;
+            case 'a': colour = WHITE; break;
             default: continue;
             }
             fill(x + c * s, y + r * s, s, s, colour);
         }
+    }
+}
+
+static void draw_crab(const char *const *rows, tile_agent_t agent, int x, int y, int s)
+{
+    uint16_t shell = SHELL, dark = SHELL_DARK;
+    const char *const *acc = NULL;
+    if (agent == AGENT_CODEX) {
+        shell = SHELL_CODEX, dark = SHELL_CODEX_DARK, acc = ACC_CODEX;
+    } else if (agent == AGENT_DEVIN) {
+        shell = SHELL_DEVIN, dark = SHELL_DEVIN_DARK, acc = ACC_DEVIN;
+    }
+    sprite(rows, CRAB_H, x, y, s, shell, dark);
+    if (acc) {
+        /* The Codex prompt floats two cells above the head instead of sitting on the eye stalks. */
+        int lift = (agent == AGENT_CODEX) ? 2 * s : 0;
+        sprite(acc, ACC_H, x, y - lift, s, shell, dark);
     }
 }
 
@@ -234,7 +258,7 @@ static void render_tile(const tile_t *t, int px, unsigned frame, bool flash, int
     int top_y = m + 8 + shift;
     int crab_x = (px - CRAB_W * s) / 2 + shift;
     int crab_y = top_y + text_h + 6 + bounce;
-    sprite(rows, crab_x, crab_y, s);
+    draw_crab(rows, t->agent, crab_x, crab_y, s);
 
     const char *note = t->note;
     uint16_t note_colour = alert ? WHITE : (t->state == TILE_WORKING ? WORK_TEXT : IDLE_TEXT);
@@ -274,7 +298,7 @@ static void render_card(const card_t *c, int battery)
     if (c->has_big) {
         text_centred(px / 2, (px - 7 * 5) / 2, px - 2 * m - 8, 5, c->big, WHITE);
     } else {
-        sprite(CRAB_REST, (px - CRAB_W * 8) / 2, m + 14 + text_h + 14, 8);
+        draw_crab(CRAB_REST, AGENT_CLAUDE, (px - CRAB_W * 8) / 2, m + 14 + text_h + 14, 8);
     }
     text_centred(px / 2, px - m - 14 - text_h, px - 2 * m - 8, 2, c->footer, GREY);
     if (battery >= 0) {
