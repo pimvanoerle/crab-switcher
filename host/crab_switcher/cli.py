@@ -180,6 +180,8 @@ def cmd_status(args) -> int:
 
 
 def cmd_pair(args) -> int:
+    if args.usb:
+        return _pair_usb()
     import asyncio
 
     try:
@@ -236,6 +238,29 @@ def cmd_pair(args) -> int:
         print("If macOS has an old pairing with the display, remove it under System Settings > Bluetooth "
               "and try again.", file=sys.stderr)
         return 1
+
+
+def _pair_usb() -> int:
+    """Find the display among the plugged-in boards and remember it. Asks every Espressif board once."""
+    import serial
+
+    from . import config, device
+
+    boards = [(port, sn) for port, sn in device.espressif_ports() if sn]
+    for port, sn in boards:
+        try:
+            with serial.Serial(port, 115200, timeout=0.2) as ser:
+                info = device.identify(ser)
+        except (serial.SerialException, OSError) as e:
+            print(f"Could not check {port}: {e}")
+            continue
+        if info:
+            config.set_usb_display(sn)
+            print(f"Found the display on {port} (firmware {info.get('version', '?')}). "
+                  "The daemon only opens this board over USB from now on.")
+            return 0
+    print("No crab-switcher display found over USB." if boards else "No Espressif board is plugged in.")
+    return 1
 
 
 def cmd_unpair(args) -> int:
@@ -360,6 +385,8 @@ def main(argv=None) -> int:
     sub.add_parser("status", help="list sessions").set_defaults(fn=cmd_status)
     pair = sub.add_parser("pair", help="pair with the display over Bluetooth")
     pair.add_argument("--first", action="store_true", help="take the strongest signal without asking")
+    pair.add_argument("--usb", action="store_true",
+                      help="remember the display plugged in over USB instead (for a new or replaced display)")
     pair.set_defaults(fn=cmd_pair)
     sub.add_parser("unpair", help="forget the paired display").set_defaults(fn=cmd_unpair)
     f = sub.add_parser("focus", help="bring a tile's terminal forward")

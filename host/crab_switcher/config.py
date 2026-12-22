@@ -1,7 +1,8 @@
 """What this computer remembers: its own id and name, and the display it is paired with.
 
     ~/.config/crab-switcher/config.json
-    {"host_id": "...", "ble": {"address": "<CoreBluetooth id>", "name": "crab-switcher-1A2B"}}
+    {"host_id": "...", "ble": {"address": "<CoreBluetooth id>", "name": "crab-switcher-1A2B"},
+     "usb": {"serial": "<the display's USB serial number>"}}
 """
 from __future__ import annotations
 
@@ -61,6 +62,17 @@ def host_name() -> str:
 def paired_display() -> dict | None:
     ble = load().get("ble")
     return ble if ble and ble.get("address") else None
+
+
+def usb_display() -> str | None:
+    """USB serial number of our display, once it has been seen over USB."""
+    return (load().get("usb") or {}).get("serial")
+
+
+def set_usb_display(serial: str) -> None:
+    cfg = load()
+    cfg["usb"] = {"serial": serial}
+    save(cfg)
 
 
 def set_paired_display(address: str | None, name: str = "") -> None:

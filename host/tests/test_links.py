@@ -1,4 +1,4 @@
-from crab_switcher import device
+from crab_switcher import cli, config, device
 from crab_switcher.ble import LineBuffer, chunks, describe
 from crab_switcher.config import display_name
 
@@ -121,3 +121,108 @@ def test_dark_wake_stays_off_the_display_until_someone_is_back():
 def test_idle_seconds_reads_this_mac():
     idle = ble.idle_seconds()
     assert idle is None or idle >= 0
+
+
+# ---- USB: only our own display is ever opened ----
+OURS, OTHER = ("/dev/ours", "AA:01"), ("/dev/other", "BB:02")
+
+
+class FakeSerial:
+    """A board that answers the probe with `firmware`, or stays silent."""
+    opened: list = []
+    firmware: dict = {}
+
+    def __init__(self, port, *a, **k):
+        self.port, self.closed = port, False
+        FakeSerial.opened.append(port)
+
+    def reset_input_buffer(self):
+        pass
+
+    def write(self, data):
+        pass
+
+    def readline(self):
+        name = FakeSerial.firmware.get(self.port)
+        return b'{"id":"probe","data":{"firmware":"%s","version":"9"}}\n' % name.encode() if name else b""
+
+    def close(self):
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+@pytest.fixture
+def usb(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG", tmp_path / "config.json")
+    monkeypatch.setattr(device.serial, "Serial", FakeSerial)
+    monkeypatch.setattr(device, "espressif_ports", lambda: [OTHER, OURS])
+    FakeSerial.opened = []
+    FakeSerial.firmware = {OURS[0]: "crab-switcher", OTHER[0]: "something-else"}
+    return device.SerialLink(lambda m: None, lambda: None, lambda: None)
+
+
+def poll(link):
+    """One round of the daemon's search for the display."""
+    return any(link._open(port, sn) for port, sn in link._candidates())
+
+
+def test_usb_remembers_the_display_and_then_leaves_other_boards_alone(usb):
+    assert poll(usb)
+    assert config.usb_display() == OURS[1]
+    usb._close()
+    FakeSerial.opened.clear()
+    for _ in range(5):
+        assert poll(usb)
+        usb._close()
+    assert set(FakeSerial.opened) == {OURS[0]}
+
+
+def test_usb_known_display_unplugged_opens_nothing(usb, monkeypatch):
+    config.set_usb_display(OURS[1])
+    monkeypatch.setattr(device, "espressif_ports", lambda: [OTHER])
+    for _ in range(5):
+        assert not poll(usb)
+    assert FakeSerial.opened == []
+
+
+def test_usb_gives_up_on_unknown_boards_even_when_replugged(usb, monkeypatch):
+    for n in range(10):  # a sleepy board comes back on another port each time
+        monkeypatch.setattr(device, "espressif_ports", lambda n=n: [(f"/dev/other{n}", OTHER[1])])
+        FakeSerial.firmware = {f"/dev/other{n}": "something-else"}
+        assert not poll(usb)
+    assert len(FakeSerial.opened) == device.PROBE_TRIES
+
+
+def test_usb_port_that_cannot_be_opened_is_not_ruled_out(usb, monkeypatch):
+    def busy(*a, **k):
+        raise OSError("busy")
+
+    monkeypatch.setattr(device.serial, "Serial", busy)
+    for _ in range(5):
+        assert not poll(usb)
+    monkeypatch.setattr(device.serial, "Serial", FakeSerial)
+    assert poll(usb)
+
+
+def test_usb_saving_the_display_keeps_the_bluetooth_pairing(usb):
+    config.set_paired_display("ADDR", "crab-switcher-1A2B")
+    assert poll(usb)
+    assert config.paired_display()["address"] == "ADDR"
+
+
+def test_pair_usb_replaces_the_remembered_display(usb):
+    config.set_usb_display("OLD")
+    assert cli.main(["pair", "--usb"]) == 0
+    assert config.usb_display() == OURS[1]
+
+
+def test_pair_usb_without_a_display_changes_nothing(usb):
+    config.set_usb_display("OLD")
+    FakeSerial.firmware = {OTHER[0]: "something-else", OURS[0]: "something-else"}
+    assert cli.main(["pair", "--usb"]) == 1
+    assert config.usb_display() == "OLD"
