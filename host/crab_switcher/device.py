@@ -1,8 +1,10 @@
 """The links to the crab-switcher display: USB serial, and Bluetooth once paired.
 
-USB: finds the board by Espressif's USB vendor ID, checks it runs crab-switcher
-firmware (so other ESP32 boards on the desk are left alone), and reconnects
-when it is unplugged.
+USB: opening a port disturbs whatever else is using it, such as a firmware upload
+to another ESP32 board. So the display's USB serial number, which can be read
+without opening the port, is saved once the display has been identified, and from
+then on only that board is opened. Until then each Espressif board is asked at
+most PROBE_TRIES times whether it runs crab-switcher firmware.
 
 `Device` keeps both links up and sends over USB when it is plugged in, else
 over Bluetooth. Each time the link in use changes, `on_connect` runs so the
@@ -19,13 +21,36 @@ from typing import Callable
 import serial
 from serial.tools import list_ports
 
+from . import config
+
 log = logging.getLogger(__name__)
 
 ESPRESSIF_VID = 0x303A
+PROBE_TRIES = 3  # more than one, as the display may still be booting
 
 
-def candidate_ports() -> list[str]:
-    return [p.device for p in list_ports.comports() if p.vid == ESPRESSIF_VID]
+def espressif_ports() -> list[tuple[str, str]]:
+    """(port, USB serial number) of each Espressif board. Does not open the ports."""
+    return [(p.device, p.serial_number or "") for p in list_ports.comports() if p.vid == ESPRESSIF_VID]
+
+
+def identify(ser: serial.Serial) -> dict | None:
+    """Ask an open port what it is. Returns its info if it runs crab-switcher firmware."""
+    ser.reset_input_buffer()
+    ser.write(b'{"id":"probe","cmd":"info"}\n')
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        line = ser.readline()
+        if not line.startswith(b"{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if msg.get("id") == "probe":
+            data = msg.get("data") or {}
+            return data if data.get("firmware") == "crab-switcher" else None
+    return None
 
 
 class SerialLink:
@@ -39,6 +64,7 @@ class SerialLink:
         self._serial: serial.Serial | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._tries: dict[str, int] = {}  # boards that did not answer as our display
 
     @property
     def connected(self) -> bool:
@@ -72,7 +98,24 @@ class SerialLink:
         self._serial = None
         self.port = None
 
-    def _open(self, port: str) -> bool:
+    def _candidates(self) -> list[tuple[str, str]]:
+        """Which (port, serial number) to try now: ours if we know it, else boards not yet ruled out."""
+        if self.fixed_port:
+            return [(self.fixed_port, "")]
+        ports = espressif_ports()
+        ours = config.usb_display()
+        if ours:
+            return [(port, sn) for port, sn in ports if sn == ours]
+        return [(port, sn) for port, sn in ports if self._tries.get(sn or port, 0) < PROBE_TRIES]
+
+    def _ruled_out(self, port: str, sn: str) -> None:
+        key = sn or port
+        self._tries[key] = self._tries.get(key, 0) + 1
+        if self._tries[key] == PROBE_TRIES:
+            log.info("%s (%s) is not a crab-switcher display: leaving it alone. If it is, run: crab pair --usb",
+                     port, sn or "no serial number")
+
+    def _open(self, port: str, sn: str = "") -> bool:
         """Open the port and check it is our firmware."""
         try:
             ser = serial.Serial(port, 115200, timeout=0.2)
@@ -80,35 +123,28 @@ class SerialLink:
             log.debug("cannot open %s: %s", port, e)
             return False
         try:
-            ser.reset_input_buffer()
-            ser.write(b'{"id":"probe","cmd":"info"}\n')
-            deadline = time.time() + 2.0
-            while time.time() < deadline:
-                line = ser.readline()
-                if not line.startswith(b"{"):
-                    continue
-                try:
-                    msg = json.loads(line)
-                except ValueError:
-                    continue
-                if msg.get("id") == "probe":
-                    if (msg.get("data") or {}).get("firmware") == "crab-switcher":
-                        with self._lock:
-                            self._serial = ser
-                            self.port = port
-                        log.info("display connected on %s (firmware %s)", port, msg["data"].get("version"))
-                        return True
-                    break
+            info = identify(ser)
         except (serial.SerialException, OSError):
-            pass
-        ser.close()
-        return False
+            info = None
+        if info is None:
+            ser.close()
+            if not self.fixed_port:
+                self._ruled_out(port, sn)
+            return False
+        with self._lock:
+            self._serial = ser
+            self.port = port
+        log.info("display connected on %s (firmware %s)", port, info.get("version"))
+        if sn and config.usb_display() != sn:
+            config.set_usb_display(sn)
+            log.info("remembered the display's USB serial number: other boards are left alone from now on")
+        return True
 
     def _run(self) -> None:
         while not self._stop.is_set():
             if not self._serial:
-                for port in [self.fixed_port] if self.fixed_port else candidate_ports():
-                    if self._open(port):
+                for port, sn in self._candidates():
+                    if self._open(port, sn):
                         self.on_connect()
                         break
                 else:

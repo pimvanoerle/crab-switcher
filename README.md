@@ -116,6 +116,11 @@ python3 -m venv ~/.crab-switcher
 From a clone, `pip install -e host` works too. Over USB, the display needs no
 setup: plug it into any machine with the host tool and the next hook picks it up.
 
+The daemon then remembers that display's USB serial number and never opens the
+port of another ESP32 board again, so it does not get in the way of uploads.
+Before it knows a display, it asks each new board three times what it is. For a
+new or replaced display, plug it in and run `crab pair --usb`.
+
 ### Bluetooth
 
 Pair each computer once:
